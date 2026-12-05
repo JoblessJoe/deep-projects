@@ -13,7 +13,8 @@
 // on every read.
 
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
 import {
   listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
@@ -37,6 +38,33 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+const LOG_FILE = join(homedir(), '.dsh', 'logs', 'deep-projects.log')
+const LOG_MAX_BYTES = 1024 * 1024
+
+/** Log an error with route + slug context (console and ~/.dsh/logs/deep-projects.log).
+ *  Never throws: logging must not turn one failure into two. */
+function logError(request: Request | null, error: unknown): void {
+  try {
+    let where = ''
+    if (request) {
+      const u = new URL(request.url)
+      where = `${request.method} ${u.pathname}${u.search} `
+    }
+    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    const line = `${new Date().toISOString()} deep-projects ERROR ${where}${detail}\n`
+    console.error(line.trimEnd())
+    mkdirSync(dirname(LOG_FILE), { recursive: true })
+    try { if (statSync(LOG_FILE).size > LOG_MAX_BYTES) renameSync(LOG_FILE, LOG_FILE + '.1') } catch { /* no log yet */ }
+    appendFileSync(LOG_FILE, line)
+  } catch { /* ignore */ }
+}
+
+/** Log, then answer with a JSON error. The one place route errors turn into responses. */
+function fail(request: Request | null, error: unknown, code: string, status: number): Response {
+  logError(request, error)
+  return json({ ok: false, code, error: describe(error) }, status)
+}
+
 /**
  * Route table: exact path + methods. The fetch registry matches exact paths
  * only, so slugs travel as query parameters (slugify keeps them URL-safe).
@@ -46,8 +74,8 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
 
   const guard = (request: Request): Response | null => {
     const slug = parse(request).get('slug') ?? ''
-    if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(slug)) {
-      return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(slug)) {
+      return fail(request, new Error(`invalid slug ${JSON.stringify(slug)}`), 'badSlug', 400)
     }
     return null
   }
@@ -82,7 +110,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           const project = await createProject(root, name, (body.description ?? '').trim())
           return json({ ok: true, project: { ...project, path: join(root, project.slug) } })
         } catch (error) {
-          return json({ ok: false, code: 'internalError', error: describe(error) }, 500)
+          return fail(request, error, 'internalError', 500)
         }
       },
     },
@@ -118,7 +146,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           if (typeof body.goal === 'string') await setGoal(root, parse(request).get('slug')!, body.goal)
           return json({ ok: true, project })
         } catch (error) {
-          return json({ ok: false, code: 'notFound', error: describe(error) }, 404)
+          return fail(request, error, 'notFound', 404)
         }
       },
     },
@@ -134,7 +162,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           if (!project) return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
           return json({ ok: true, project })
         } catch (error) {
-          return json({ ok: false, code: 'internalError', error: describe(error) }, 500)
+          return fail(request, error, 'internalError', 500)
         }
       },
     },
@@ -168,7 +196,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           await setInstructions(root, parse(request).get('slug')!, body.text)
           return json({ ok: true })
         } catch (error) {
-          return json({ ok: false, code: 'notFound', error: describe(error) }, 404)
+          return fail(request, error, 'notFound', 404)
         }
       },
     },
@@ -181,7 +209,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           await deleteProject(root, parse(request).get('slug')!)
           return json({ ok: true })
         } catch (error) {
-          return json({ ok: false, code: 'notFound', error: describe(error) }, 404)
+          return fail(request, error, 'notFound', 404)
         }
       },
     },
@@ -225,13 +253,13 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           try {
             return json({ ok: true, notes: await setNotes(root, slug, body.text) })
           } catch (error) {
-            return json({ ok: false, code: 'badText', error: describe(error) }, 400)
+            return fail(request, error, 'badText', 400)
           }
         }
         try {
           return json({ ok: true, notes: await readNotes(root, slug) })
         } catch (error) {
-          return json({ ok: false, code: 'notFound', error: describe(error) }, 404)
+          return fail(request, error, 'notFound', 404)
         }
       },
     },
@@ -249,7 +277,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           const notes = await appendNote(root, parse(request).get('slug')!, body.text)
           return json({ ok: true, notes })
         } catch (error) {
-          return json({ ok: false, code: 'badText', error: describe(error) }, 400)
+          return fail(request, error, 'badText', 400)
         }
       },
     },
@@ -266,7 +294,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
           await deleteKnowledge(root, parse(request).get('slug')!, name)
           return json({ ok: true })
         } catch (error) {
-          return json({ ok: false, code: 'notFound', error: describe(error) }, 404)
+          return fail(request, error, 'notFound', 404)
         }
       },
     },
@@ -539,7 +567,7 @@ export function apply(ctx: any): void {
             try {
               return await route.handle(request)
             } catch (error) {
-              return json({ ok: false, code: 'internalError', error: describe(error) }, 500)
+              return fail(request, error, 'internalError', 500)
             }
           },
         }),
@@ -564,7 +592,7 @@ export function apply(ctx: any): void {
         if (!agent) return json({ ok: false, code: 'notLoaded', error: 'chat is not loaded' }, 409)
         let target: string
         if (body.slug) {
-          if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
+          if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
           target = join(root, body.slug)
         } else {
           const original: string | undefined = agent.session.header?.cwd
@@ -576,7 +604,7 @@ export function apply(ctx: any): void {
           await agent.runMaintenance(async (signal: AbortSignal) => { cwd = await ctx.workingDirectory.set(agent, target, signal) })
           return json({ ok: true, cwd })
         } catch (error) {
-          return json({ ok: false, code: 'busy', error: describe(error) }, 409)
+          return fail(request, error, 'busy', 409)
         }
       },
     }), 'deep-projects.route/api/deep-projects/move')

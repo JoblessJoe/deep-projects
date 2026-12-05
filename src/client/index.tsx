@@ -30,7 +30,6 @@ import {
   IconChevronsUpDownOutlineRegular as SortIcon,
   IconChevronLeftOutlineRegular as BackIcon,
   IconCheckOutlineRegular as CheckIcon,
-  IconProjectAddOutlineRegular as NewProjectIcon,
   IconSendOutlineRegular as SendIcon,
   IconListPenOutlineRegular as InstructionsIcon,
   IconPaperclipOutlineRegular as PaperclipIcon,
@@ -512,13 +511,22 @@ function sessionTitle(row: SessionRow, t: T): string {
   return row.title?.trim() || t('session.none.title')
 }
 
+/** True if cwd is inside the project folder, or (robustness) a moved/renamed copy of it:
+ *  same last folder name as the slug, outside the projects root. Survives folder moves. */
+function inProject(p: ProjectRow, cwd: string | undefined): boolean {
+  if (!cwd || !p.path) return false
+  if (cwd === p.path || cwd.startsWith(p.path + '/')) return true
+  const root = p.path.slice(0, p.path.lastIndexOf('/') + 1)
+  return !cwd.startsWith(root) && cwd.split('/').pop() === p.slug
+}
+
 /** Real chats (not empty drafts or subagents) whose cwd is inside the project folder. */
 function sessionsFor(project: ProjectRow | null, all: SessionRow[]): SessionRow[] {
   if (!project?.path) return []
   const p = project.path
   return all
     .filter(r => !r.blank && r.origin !== 'subagent')
-    .filter(r => (cwdOf(r) ?? '') === p || (cwdOf(r) ?? '').startsWith(p + '/'))
+    .filter(r => inProject(project, cwdOf(r)))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
@@ -1207,6 +1215,9 @@ function CreateForm({
 // ponytail: wrapping swaps the component on dsh's registered slot entry. If a
 // dsh update changes that, project chats show dsh's greyed-out input again.
 // ---------------------------------------------------------------------------
+const PICKER_LIMIT = 5
+const SCRATCH_SLUG = 'Chat' // always-there project for plain chats without files
+let scratchRequested = false
 const heroMenu = { open: false, anchor: null as HTMLElement | null, selected: undefined as string | undefined, subs: new Set<() => void>() }
 function setHeroMenu(open: boolean, anchor?: HTMLElement | null, selected?: string): void {
   heroMenu.open = open
@@ -1231,7 +1242,7 @@ function useLiveProjects(): ProjectRow[] {
 }
 
 function projectOf(projects: readonly ProjectRow[], cwd: string | undefined): ProjectRow | undefined {
-  return cwd ? projects.find(p => p.path && (cwd === p.path || cwd.startsWith(p.path + '/'))) : undefined
+  return cwd ? projects.find(p => inProject(p, cwd)) : undefined
 }
 
 type WorkspaceItem = { workspaceId: string; title: string; sessionIds: readonly string[] }
@@ -1281,20 +1292,54 @@ function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNod
     const projects = useLiveProjects()
     const workspaces = props.useWorkspaces((s: { items: WorkspaceItem[] }) => s.items) as WorkspaceItem[]
     const t = appCtx!.locale.bind('projects')
-    const close = (): void => { setHeroMenu(false); props.onClose() }
-    const group = (id: string, text: string, rows: ProjectRow[]): MenuEntry[] => rows.length === 0 ? [] : [
-      { type: 'label', id, text },
-      ...rows.map(p => ({ id: 'p:' + p.slug, label: p.name, icon: <ProjectIcon size={16} /> })),
-    ]
+    const close = (): void => { setHeroMenu(false); setShowAll({ projects: false, workspaces: false }); props.onClose() }
+    // Compact menu: the always-on "Chat" entry, then only the few most recent
+    // projects and workspaces; "Show all" expands one group in place (no hover
+    // submenus: they are fiddly to hit and break on touch).
+    const [showAll, setShowAll] = useState({ projects: false, workspaces: false })
+    const sessionsList = (appCtx!.get('sessions') as any).list
+    const snap = useSyncExternalStore((cb) => sessionsList.subscribe(cb), () => sessionsList.getSnapshot())
+    const rows = useMemo(() => Object.values(snap.byId) as SessionRow[], [snap])
+    const scratch = projects.find(p => p.slug === SCRATCH_SLUG)
+    useEffect(() => {
+      if (!(props.open || ours) || scratch || scratchRequested || projects.length === 0) return
+      scratchRequested = true
+      void postJson('create', { name: SCRATCH_SLUG }).then(() => { notifyChanged() }).catch(() => { scratchRequested = false })
+    }, [props.open, ours, scratch, projects.length])
+    const projectRows = projects.filter(p => p.slug !== SCRATCH_SLUG)
+      .map(p => ({ p, at: lastActive(p, rows) }))
+      .sort((x, y) => Number(!!y.p.starred) - Number(!!x.p.starred) || y.at - x.at)
+      .map(x => x.p)
+    const workspaceRows = [...workspaces]
+      .map(w => ({ w, at: Math.max(0, ...w.sessionIds.map(id => (snap.byId[id] as SessionRow | undefined)?.updatedAt ?? 0)) }))
+      .sort((x, y) => y.at - x.at).map(x => x.w)
+    const selectedId = ours ? heroMenu.selected : props.selectedId
+    const visible = <T,>(list: T[], idOf: (x: T) => string, all: boolean): T[] => {
+      if (all || list.length <= PICKER_LIMIT) return list
+      const head = list.slice(0, PICKER_LIMIT)
+      const sel = list.find(x => idOf(x) === selectedId)
+      return sel && !head.includes(sel) ? [...head.slice(0, PICKER_LIMIT - 1), sel] : head
+    }
+    const moreRow = (id: string, total: number, shown: number, all: boolean): MenuEntry[] =>
+      total <= PICKER_LIMIT ? [] : [{ id, label: all ? t('hero.showLess') : t('hero.showAll').replace('{n}', String(total)), icon: <ChevronIcon size={16} /> }]
+    const pRows = visible(projectRows, p => 'p:' + p.slug, showAll.projects)
+    const wRows = visible(workspaceRows, w => w.workspaceId, showAll.workspaces)
     const items: MenuEntry[] = [
-      ...group('label:pinned', t('hero.pinned'), projects.filter(p => p.starred)),
-      ...group('label:projects', t('nav'), projects.filter(p => !p.starred)),
-      ...(workspaces.length === 0 ? [] : [
-        { type: 'label', id: 'label:workspaces', text: t('hero.workspaces') } as const,
-        ...workspaces.map(w => ({ id: w.workspaceId, label: workspaceTitle(w.title, props.t('workspace.defaultName')), icon: <FolderClosedIcon size={16} /> })),
+      ...(scratch ? [{ id: 'p:' + SCRATCH_SLUG, label: t('hero.chat'), icon: <NewChatIcon size={16} /> } as MenuEntry] : []),
+      ...(projectRows.length === 0 ? [] : [
+        { type: 'label', id: 'label:projects', text: t('nav') } as MenuEntry,
+        ...pRows.map(p => ({ id: 'p:' + p.slug, label: p.name, icon: p.starred ? <PinFillIcon size={16} /> : <ProjectIcon size={16} /> })),
+        ...moreRow('::moreProjects', projectRows.length, pRows.length, showAll.projects),
+      ]),
+      ...(workspaceRows.length === 0 ? [] : [
+        { type: 'label', id: 'label:workspaces', text: t('hero.workspaces') } as MenuEntry,
+        ...wRows.map(w => ({ id: w.workspaceId, label: workspaceTitle(w.title, props.t('workspace.defaultName')), icon: <FolderClosedIcon size={16} /> })),
+        ...moreRow('::moreWorkspaces', workspaceRows.length, wRows.length, showAll.workspaces),
       ]),
     ]
     const onSelect = (id: string): void => {
+      if (id === '::moreProjects') { setShowAll(v => ({ ...v, projects: !v.projects })); return }
+      if (id === '::moreWorkspaces') { setShowAll(v => ({ ...v, workspaces: !v.workspaces })); return }
       close()
       if (id === '::add') setAdding(true)
       else if (id === '::newProject') { createRequest = true; select(null); appCtx!.layout.selectPanel(PANEL_ID); notifyChanged() }
@@ -1315,10 +1360,10 @@ function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNod
           anchor={null}
           items={items}
           footer={[
-            { id: '::newProject', label: t('create.title'), icon: <NewProjectIcon size={16} /> },
-            { id: '::add', label: props.t('menu.addWorkspace'), icon: <AddIcon size={16} /> },
+            { id: '::newProject', label: t('create.title'), icon: <ProjectIcon size={16} /> },
+            { id: '::add', label: props.t('menu.addWorkspace'), icon: <FolderClosedIcon size={16} /> },
           ]}
-          selectedId={ours ? heroMenu.selected : props.selectedId}
+          selectedId={selectedId}
           onSelect={onSelect}
           onClose={close}
           side="bottom"

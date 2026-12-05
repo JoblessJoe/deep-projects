@@ -146,8 +146,7 @@ export async function appendNote(root: string, slug: string, text: string): Prom
 export function slugify(name: string): string {
   const s = name
     .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^A-Za-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60)
   if (!s) throw new Error('invalid name')
