@@ -19,7 +19,12 @@ import {
   listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
+  setChatProject, listChatProjects,
 } from './core.js'
+
+// Re-export the core so the test suite can drive it directly (and so the
+// route layer stays the only consumer of dsh ctx).
+export * from './core.js'
 
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 // per-file knowledge upload cap
 
@@ -289,6 +294,13 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
       },
     },
     {
+      // Explicit chat→project moves (recorded by the move route below). The
+      // client matches chats to projects from this record instead of guessing
+      // from cwd basenames.
+      path: '/api/deep-projects/assignments', methods: ['GET'],
+      handle: async () => json({ ok: true, assignments: await listChatProjects(root) }),
+    },
+    {
       path: '/api/deep-projects/knowledge-delete', methods: ['POST'],
       handle: async (request) => {
         const bad = guard(request)
@@ -322,6 +334,7 @@ export function buildTools(root: string): Array<{
       name: { type: 'string' },
       description: { type: 'string' },
       starred: { type: 'boolean' },
+      archived: { type: 'boolean' },
       createdAt: { type: 'string' },
     },
     required: ['slug', 'name', 'createdAt'],
@@ -329,7 +342,7 @@ export function buildTools(root: string): Array<{
   return [
     {
       name: 'projects_list',
-      description: 'List projects: named workspaces (each with AGENTS.md instructions and a knowledge/ folder) that group related chats. Returns slug, name, description, and star state.',
+      description: 'List projects: named workspaces (each with AGENTS.md instructions and a knowledge/ folder) that group related chats. Returns slug, name, description, star state, and archived flag (archived projects are hidden from the UI but still listed here).',
       parameters: { type: 'object', properties: {} },
       output: {
         schema: {
@@ -609,6 +622,10 @@ export function apply(ctx: any): void {
         try {
           let cwd = ''
           await agent.runMaintenance(async (signal: AbortSignal) => { cwd = await ctx.workingDirectory.set(agent, target, signal) })
+          // Record the explicit move so the client never has to guess a
+          // chat's project from its cwd (a moved/renamed folder must not
+          // silently claim or lose chats).
+          await setChatProject(root, body.sessionId, body.slug ?? null).catch(() => { /* bookkeeping only */ })
           return json({ ok: true, cwd })
         } catch (error) {
           return fail(request, error, 'busy', 409)

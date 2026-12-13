@@ -480,6 +480,24 @@ function cwdOf(row: SessionRow | undefined): string | undefined {
   return row?.projectionValues?.workingDirectory ?? row?.cwd
 }
 
+/** Explicit chat→project moves recorded by the host (never guessed from cwd).
+ *  A session present here belongs to `slug` (null = moved out), regardless of
+ *  its folder; sessions without a record fall back to a cwd prefix match. */
+let assignments: ReadonlyMap<string, string | null> = new Map()
+const assignmentListeners = new Set<() => void>()
+function setAssignments(list: Array<{ sessionId: string; slug: string | null }>): void {
+  const m = new Map<string, string | null>()
+  for (const a of list) m.set(a.sessionId, a.slug) // later record wins
+  assignments = m
+  for (const l of assignmentListeners) l()
+}
+function useAssignments(): ReadonlyMap<string, string | null> {
+  return useSyncExternalStore(
+    (cb) => { assignmentListeners.add(cb); return () => { assignmentListeners.delete(cb) } },
+    () => assignments,
+  )
+}
+
 // ---------------------------------------------------------------------------
 // API helpers — slugs/names in query, JSON body where the host expects one
 // ---------------------------------------------------------------------------
@@ -511,22 +529,28 @@ function sessionTitle(row: SessionRow, t: T): string {
   return row.title?.trim() || t('session.none.title')
 }
 
-/** True if cwd is inside the project folder, or (robustness) a moved/renamed copy of it:
- *  same last folder name as the slug, outside the projects root. Survives folder moves. */
-function inProject(p: ProjectRow, cwd: string | undefined): boolean {
+/** True if cwd is inside the project folder (exact path prefix only — no
+ *  basename guessing: a moved/renamed folder is tracked by the explicit
+ *  assignment record instead, see `assignments`). */
+function cwdInProject(p: ProjectRow, cwd: string | undefined): boolean {
   if (!cwd || !p.path) return false
-  if (cwd === p.path || cwd.startsWith(p.path + '/')) return true
-  const root = p.path.slice(0, p.path.lastIndexOf('/') + 1)
-  return !cwd.startsWith(root) && cwd.split('/').pop() === p.slug
+  return cwd === p.path || cwd.startsWith(p.path + '/')
 }
 
-/** Real chats (not empty drafts or subagents) whose cwd is inside the project folder. */
+/** Does this chat belong to the project: the explicit move record wins, else
+ *  the chat's current folder must sit inside the project folder. */
+function chatInProject(p: ProjectRow, row: SessionRow): boolean {
+  const a = assignments.get(row.id)
+  if (a !== undefined) return a === p.slug
+  return cwdInProject(p, cwdOf(row))
+}
+
+/** Real chats (not empty drafts or subagents) that belong to the project. */
 function sessionsFor(project: ProjectRow | null, all: SessionRow[]): SessionRow[] {
-  if (!project?.path) return []
-  const p = project.path
+  if (!project) return []
   return all
     .filter(r => !r.blank && r.origin !== 'subagent')
-    .filter(r => inProject(project, cwdOf(r)))
+    .filter(r => chatInProject(project, r))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
@@ -655,23 +679,38 @@ function ProjectsPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactNo
 // plugin mounts its own React root right above dsh's workspace region.
 // ponytail: keyed to dsh's CSS-module class names (regionArea, collapsed). If a
 // dsh update renames them, the seat never mounts and pinned projects fall back
-// to plain panel rows.
+// to plain panel rows — say so loudly instead of degrading silently.
 let seatMounted = false
 function mountSidebarSeat(): () => void {
   const host = document.createElement('div')
   host.className = 'dshpx-seat'
   const root = createRoot(host)
   root.render(<ProjectsSidebarGroup />)
+  const started = Date.now()
+  let warned = false
   const place = (): void => {
     const region = document.querySelector('[class$="_regionArea"], [class*="_regionArea "]')
-    if (!region || host.nextElementSibling === region) return
+    if (!region || host.nextElementSibling === region) {
+      if (!region && !warned && Date.now() - started > 10_000) {
+        warned = true
+        console.warn('deep-projects: sidebar seat could not find dsh\'s workspace region (class "*_regionArea") — pinned projects fall back to plain sidebar rows. A dsh update likely renamed it.')
+      }
+      return
+    }
     region.before(host)
     if (!seatMounted) { seatMounted = true; notifyChanged() }
   }
   place()
-  const mo = new MutationObserver(place)
+  // Coalesce to one check per animation frame: this observer watches every
+  // DOM mutation app-wide, and place() is cheap but not free.
+  let raf = 0
+  const schedule = (): void => {
+    if (raf) return
+    raf = requestAnimationFrame(() => { raf = 0; place() })
+  }
+  const mo = new MutationObserver(schedule)
   mo.observe(document.body, { childList: true, subtree: true })
-  return () => { mo.disconnect(); root.unmount(); host.remove(); seatMounted = false }
+  return () => { if (raf) cancelAnimationFrame(raf); mo.disconnect(); root.unmount(); host.remove(); seatMounted = false }
 }
 
 /** Main panel behind a fallback pinned-project row: the Projects page, opened on that project. */
@@ -681,6 +720,7 @@ function PinnedProjectPanel({ slug }: { slug: string }): ReactNode {
 }
 
 function ProjectsPanel(): ReactNode {
+  useAssignments() // chat lists re-render when a move records a new assignment
   const ctx = appCtx
   if (!ctx) return null
   const t = ctx.locale.bind('projects')
@@ -817,8 +857,11 @@ async function sendProjectChat(cwd: string, text: string, draftId: string | null
 
 /**
  * dsh's model choice belongs to a session, so the project composer keeps one
- * empty draft chat in the project folder: reuse a blank one there, else
+ * empty draft chat in the project folder: reuse the blank one there, else
  * create it. Sending goes into this draft; blank chats stay out of "Recent".
+ * The reuse check goes through dsh's own create(sessionId) so blankness is
+ * re-validated under its writer — two views opening the same project at once
+ * cannot mint two drafts (the old snapshot-find-then-create raced).
  */
 function useDraftSession(cwd: string | undefined): string | null {
   const [id, setId] = useState<string | null>(null)
@@ -828,8 +871,10 @@ function useDraftSession(cwd: string | undefined): string | null {
     let live = true
     const rows = Object.values(appCtx!.sessions.list.getSnapshot().byId) as SessionRow[]
     const blank = rows.find(r => r.blank && r.origin !== 'subagent' && cwdOf(r) === cwd)
-    if (blank) setId(blank.id)
-    else void (appCtx!.get('sessions') as any).create({ cwd }).then((nid: string) => { if (live) setId(nid) }).catch(() => {})
+    void (appCtx!.get('sessions') as any)
+      .create({ cwd, ...(blank ? { sessionId: blank.id } : {}) })
+      .then((nid: string) => { if (live) setId(nid) })
+      .catch(() => { if (live && blank) setId(blank.id) })
     return () => { live = false }
   }, [cwd])
   return id
@@ -839,8 +884,10 @@ function useDraftSession(cwd: string | undefined): string | null {
  * dsh's own composer model picker (the `conversation.input.model` seat),
  * rendered for the draft session. Hidden if dsh has no such seat.
  * ponytail: renders the slot entry's component directly; if dsh changes the
- * seat's props, the picker disappears and chats use dsh's default model.
+ * seat's props, the picker disappears and chats use dsh's default model —
+ * warn once so the degradation is visible in the console.
  */
+let modelPickerWarned = false
 function ModelPicker({ sessionId }: { sessionId: string }): ReactNode {
   // dsh's picker needs the session's scope, so hold it open while shown.
   const [ready, setReady] = useState(false)
@@ -855,10 +902,17 @@ function ModelPicker({ sessionId }: { sessionId: string }): ReactNode {
   const entry = (appCtx!.slots as any).entriesOfSlot?.('conversation.input.model')?.[0] as
     { component: (p: any) => ReactNode; inject?: (id: string) => Record<string, unknown> } | undefined
   const injected = useMemo(() => {
-    if (!ready) return undefined
-    try { return entry?.inject?.(sessionId) } catch { return undefined }
+    if (!ready || !entry) return undefined
+    try { return entry.inject?.(sessionId) } catch { return undefined }
   }, [entry, sessionId, ready])
-  if (!entry || !injected) return null
+  if (!entry) {
+    if (!modelPickerWarned) {
+      modelPickerWarned = true
+      console.warn('deep-projects: no "conversation.input.model" slot found — the project composer\'s model picker is unavailable (chats use the default model).')
+    }
+    return null
+  }
+  if (!injected) return null
   const Picker = entry.component
   return <Picker locked={false} {...injected} t={appCtx!.locale.bind('model' as any)} renderSlot={(_n: string, _p: unknown, o?: { fallback?: ReactNode }) => o?.fallback ?? null} />
 }
@@ -1049,6 +1103,7 @@ function EditProject({ t, detail, onDone }: { t: T; detail: ProjectDetail; onDon
 // project page; the arrow (shown on hover) expands its chats. Only pinned projects appear — pin a project to list it here.
 // ---------------------------------------------------------------------------
 function ProjectsSidebarGroup(): ReactNode {
+  useAssignments() // chat children re-render when a move records a new assignment
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -1254,8 +1309,13 @@ function useLiveProjects(): ProjectRow[] {
     .sort((a, b) => Number(!!b.starred) - Number(!!a.starred) || a.name.localeCompare(b.name)), [rows])
 }
 
-function projectOf(projects: readonly ProjectRow[], cwd: string | undefined): ProjectRow | undefined {
-  return cwd ? projects.find(p => inProject(p, cwd)) : undefined
+/** The project a session belongs to: explicit move record first, then cwd. */
+function projectOfSession(projects: readonly ProjectRow[], row: SessionRow | undefined): ProjectRow | undefined {
+  if (!row) return undefined
+  const a = assignments.get(row.id)
+  if (a !== undefined) return projects.find(p => p.slug === a)
+  const cwd = cwdOf(row)
+  return cwd ? projects.find(p => cwdInProject(p, cwd)) : undefined
 }
 
 type WorkspaceItem = { workspaceId: string; title: string; sessionIds: readonly string[] }
@@ -1266,13 +1326,14 @@ function workspaceList(): { phase: string; items: WorkspaceItem[] } | undefined 
 /** Chip in place of dsh's workspace chip: the chat's project or workspace. */
 function HeroPickerChip(props: PropsRuntime<'conversation.hero.options'>): ReactNode {
   const { sessionId, useSessions } = props
-  const cwd = useSessions(s => cwdOf(s.byId[sessionId] as SessionRow | undefined))
+  const row = useSessions(s => s.byId[sessionId] as SessionRow | undefined)
   const projects = useLiveProjects()
+  useAssignments() // re-render when a move records a new assignment
   const open = useHeroMenuOpen()
   const wsList = (appCtx?.get('workspaces') as any)?.list
   const ws = useSyncExternalStore((cb) => wsList?.subscribe(cb) ?? (() => {}), () => wsList?.getSnapshot())
   const tc = appCtx!.locale.bind('conversation') as (k: string) => string
-  const project = projectOf(projects, cwd)
+  const project = projectOfSession(projects, row)
   const workspace = project ? undefined : (ws?.items as WorkspaceItem[] | undefined)?.find(w => w.sessionIds.includes(sessionId))
   const label = project?.name
     ?? (workspace ? workspaceTitle(workspace.title, tc('workspace.defaultName')) : tc('hero.chooseWorkspace'))
@@ -1300,6 +1361,7 @@ function workspaceTitle(title: string, localizedDefault: string): string {
 function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNode {
   const empty = new WeakMap<object, object>()
   return function DeepProjectsPicker(props: any): ReactNode {
+    useAssignments() // recency sorting uses chat→project assignments
     const ours = useHeroMenuOpen()
     const [adding, setAdding] = useState(false)
     const projects = useLiveProjects()
@@ -1420,22 +1482,32 @@ function wrapComposerBar(Stock: (p: any) => ReactNode): (p: any) => ReactNode {
   return function DeepProjectsComposerBar(props: any): ReactNode {
     const sid = props.sessionId as string | undefined
     if (props.disabled !== true || props.variant !== 'hero' || !sid || !appCtx) return <Stock {...props} />
-    const cwd = (appCtx.get('sessions') as any)?.list.getSnapshot().byId[sid]?.cwd as string | undefined
-    if (!projectOf(moveTargets, cwd) || workspaceList()?.items.some(w => w.sessionIds.includes(sid))) return <Stock {...props} />
+    const row = (appCtx.get('sessions') as any)?.list.getSnapshot().byId[sid] as SessionRow | undefined
+    if (!projectOfSession(moveTargets, row) || workspaceList()?.items.some(w => w.sessionIds.includes(sid))) return <Stock {...props} />
     const { disabled: _d, workspacePickerOpen: _o, onRequestWorkspace: _r, ...rest } = props
     return <Stock {...rest} placeholder={(appCtx.locale.bind('conversation') as (k: string) => string)('placeholder.hero')} />
   }
 }
 
-/** Swap the component of dsh's registered entry for `name`; undo on dispose. */
+/** Swap the component of dsh's registered entry for `name`; undo on dispose.
+ *  If dsh renames or removes the slot, say so loudly — the feature then
+ *  degrades silently (greyed-out input / stock picker) otherwise. */
 function wrapStockSlot(ctx: ClientContext, name: string, wrap: (c: any) => any): () => void {
   let entry: any
   let original: unknown
   let timer: ReturnType<typeof setTimeout> | undefined
   let tries = 0
+  let warned = false
   const attempt = (): void => {
     entry = (ctx.slots as any).entriesOfSlot?.(name)?.[0]
-    if (!entry) { if (++tries < 40) timer = setTimeout(attempt, 250); return }
+    if (!entry) {
+      if (++tries < 40) { timer = setTimeout(attempt, 250); return }
+      if (!warned) {
+        warned = true
+        console.warn(`deep-projects: slot "${name}" never appeared (waited ~10s) — the related project feature will not activate. A dsh update likely renamed or removed it.`)
+      }
+      return
+    }
     original = entry.component
     entry.component = wrap(original)
   }
@@ -1446,8 +1518,9 @@ function wrapStockSlot(ctx: ClientContext, name: string, wrap: (c: any) => any):
 function ProjectHeaderButton(props: PropsRuntime<'conversation.session.header.utilities'>): ReactNode {
   const t = props.t
   const { sessionId, useSessions } = props
-  const cwd = useSessions(s => cwdOf(s.byId[sessionId] as SessionRow | undefined))
+  const row = useSessions(s => s.byId[sessionId] as SessionRow | undefined)
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
+  useAssignments() // re-render when a move records a new assignment
 
   // Reload on mount AND whenever a project changes elsewhere (create/move/
   // delete/pin) — a one-shot fetch goes stale for the life of the component.
@@ -1463,10 +1536,7 @@ function ProjectHeaderButton(props: PropsRuntime<'conversation.session.header.ut
     return () => { live = false; changeListeners.delete(load) }
   }, [])
 
-  const inProject = useMemo(() => {
-    if (!rows || !cwd) return false
-    return rows.some(r => r.path && (cwd === r.path || cwd.startsWith(r.path + '/')))
-  }, [rows, cwd])
+  const inProject = useMemo(() => !!projectOfSession(rows ?? [], row), [rows, row])
 
   if (!inProject) return null
   return (
@@ -1620,8 +1690,9 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
 function ProjectInfoBody(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'projects'>): ReactNode {
   const t = props.t
   const { sessionId, useSessions } = props
-  const cwd = useSessions(s => cwdOf(s.byId[sessionId] as SessionRow | undefined))
+  const row = useSessions(s => s.byId[sessionId] as SessionRow | undefined)
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
+  useAssignments() // re-render when a move records a new assignment
 
   // Reload on mount AND whenever a project changes elsewhere (create/move/
   // delete/pin) — a one-shot fetch goes stale for the life of the component.
@@ -1637,10 +1708,7 @@ function ProjectInfoBody(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLo
     return () => { live = false; changeListeners.delete(load) }
   }, [])
 
-  const project = useMemo(() => {
-    if (!rows || !cwd) return null
-    return rows.find(r => r.path && (cwd === r.path || cwd.startsWith(r.path + '/'))) ?? null
-  }, [rows, cwd])
+  const project = useMemo(() => projectOfSession(rows ?? [], row) ?? null, [rows, row])
 
   return (
     <div className="dshpx-tabpane">
@@ -1945,7 +2013,11 @@ function applyInner(ctx: ClientContext): void {
       const row = (ctx as any).sessions.list.getSnapshot().byId[sessionId] as SessionRow | undefined
       const cwd = cwdOf(row) ?? ''
       const rows = moveTargets.filter(p => p.path && !p.archived)
-      const current = rows.find(p => cwd === p.path || cwd.startsWith(p.path + '/'))
+      // Explicit move record first, then the cwd prefix match.
+      const a = assignments.get(sessionId)
+      const current = a !== undefined
+        ? rows.find(p => p.slug === a)
+        : rows.find(p => !!cwd && (cwd === p.path || cwd.startsWith(p.path + '/')))
       const move = (slug: string | null) => async () => {
         const sessions = (ctx as any).sessions
         const r = await sessions.using(sessionId, { source: 'controllerOperation' }, () => postJson('move', { sessionId, slug }))
@@ -1992,9 +2064,16 @@ function applyInner(ctx: ClientContext): void {
       wrap.style.setProperty('--dshpx-tri-x', Math.max(0, e.clientX - r.left) + 'px')
     }
     document.addEventListener('pointermove', track, true)
-    const mo = new MutationObserver(() => { requestAnimationFrame(fit) })
+    // Coalesce to one fit per animation frame (the observer sees every DOM
+    // mutation app-wide; fit() walks all open submenus and reads rects).
+    let raf = 0
+    const schedule = (): void => {
+      if (raf) return
+      raf = requestAnimationFrame(() => { raf = 0; fit() })
+    }
+    const mo = new MutationObserver(schedule)
     mo.observe(document.body, { childList: true, subtree: true })
-    return () => { mo.disconnect(); document.removeEventListener('pointermove', track, true) }
+    return () => { if (raf) cancelAnimationFrame(raf); mo.disconnect(); document.removeEventListener('pointermove', track, true) }
   }, 'deep-projects: submenu fit')
   // Move targets for the chat "…" menu, kept fresh via the change bus. Wrapped
   // in an effect so hot reload removes the old listener (a bare
@@ -2007,6 +2086,19 @@ function applyInner(ctx: ClientContext): void {
     changeListeners.add(loadTargets)
     return () => { changeListeners.delete(loadTargets) }
   }, 'deep-projects: move targets')
+
+  // Explicit chat→project assignments (the move route records them), so chat
+  // matching never has to guess from cwd.
+  ctx.effect(() => {
+    const loadAssignments = (): void => {
+      getJson('assignments')
+        .then((r) => { if (r?.ok && Array.isArray(r.assignments)) setAssignments(r.assignments) })
+        .catch(() => {})
+    }
+    loadAssignments()
+    changeListeners.add(loadAssignments)
+    return () => { changeListeners.delete(loadAssignments) }
+  }, 'deep-projects: chat assignments')
 
   // Pinnable sidebar launcher — the shell's built-in pin system
   // (sidebar.panellist.actions / "More" menu) shows/hides this row.

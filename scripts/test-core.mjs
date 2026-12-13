@@ -1,0 +1,190 @@
+// Core-level tests: state migration, concurrency (write lock), chat→project
+// assignments, and slug guard. Complements scripts/smoke.mjs (routes/tools).
+import { strict as assert } from 'node:assert'
+import { mkdtemp, rm, readFile, writeFile, mkdir, readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const mod = await import('../lib/index.js')
+const {
+  createProject, listProjects, getProject, deleteProject,
+  appendNote, readNotes, setNotes, setGoal, renameProject, setStarred, setArchived,
+  setChatProject, listChatProjects, isValidSlug, slugify, withRootLock,
+} = mod
+
+let passed = 0
+const test = async (name, fn) => {
+  try { await fn(); passed++; console.log('ok  ', name) }
+  catch (e) { console.error('FAIL', name, '\n', e); process.exitCode = 1 }
+}
+
+const freshRoot = () => mkdtemp(join(tmpdir(), 'dp-core-'))
+
+// ---------------------------------------------------------------- migration
+await test('legacy array state file migrates', async () => {
+  const root = await freshRoot()
+  await mkdir(join(root, 'old-proj'), { recursive: true })
+  await writeFile(join(root, '.projects.json'), JSON.stringify([
+    { slug: 'old-proj', name: 'Old Proj', createdAt: '2026-01-01T00:00:00.000Z' },
+  ]))
+  const list = await listProjects(root)
+  assert.equal(list.length, 1)
+  assert.equal(list[0].name, 'Old Proj')
+  // saved in the new shape on next mutation
+  await setStarred(root, 'old-proj', true)
+  const state = JSON.parse(await readFile(join(root, '.projects.json'), 'utf8'))
+  assert.equal(state.version, 1)
+  assert.ok(Array.isArray(state.records) && Array.isArray(state.assignments))
+  assert.equal(state.records[0].starred, true)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('corrupt state file rebuilds from disk', async () => {
+  const root = await freshRoot()
+  await mkdir(join(root, 'recovered'), { recursive: true })
+  await writeFile(join(root, '.projects.json'), '{not json')
+  const list = await listProjects(root)
+  assert.equal(list.length, 1)
+  assert.equal(list[0].slug, 'recovered')
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('new state shape round-trips assignments', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Round Trip', '')
+  await setChatProject(root, 'sess-1', slug)
+  const state = JSON.parse(await readFile(join(root, '.projects.json'), 'utf8'))
+  assert.equal(state.version, 1)
+  assert.deepEqual(state.assignments, [{ sessionId: 'sess-1', slug, at: state.assignments[0].at }])
+  await rm(root, { recursive: true, force: true })
+})
+
+// ------------------------------------------------------------- concurrency
+await test('concurrent appendNote loses no bullets (write lock)', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Concurrent', '')
+  const N = 25
+  await Promise.all(Array.from({ length: N }, (_, i) => appendNote(root, slug, `bullet ${i}`)))
+  const body = await readNotes(root, slug)
+  const lines = body.trim().split('\n')
+  assert.equal(lines.length, N, `expected ${N} bullets, got ${lines.length}`)
+  for (let i = 0; i < N; i++) assert.ok(body.includes(`bullet ${i}`), 'missing bullet ' + i)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('concurrent createProject gives unique slugs', async () => {
+  const root = await freshRoot()
+  const results = await Promise.all(
+    Array.from({ length: 6 }, () => createProject(root, 'Same Name', '')),
+  )
+  const slugs = new Set(results.map(r => r.slug))
+  assert.equal(slugs.size, 6, 'slugs must be unique: ' + [...slugs].join(','))
+  const list = await listProjects(root)
+  assert.equal(list.length, 6)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('concurrent setGoal + appendNote both survive', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Race', '')
+  await Promise.all([
+    setGoal(root, slug, 'the goal'),
+    appendNote(root, slug, 'a note'),
+    appendNote(root, slug, 'another note'),
+  ])
+  const detail = await getProject(root, slug)
+  assert.equal(detail.goal, 'the goal')
+  assert.ok(detail.instructions.includes('# Project instructions'))
+  const mem = await readFile(join(root, slug, 'AGENTS.local.md'), 'utf8')
+  assert.ok(mem.includes('the goal'), 'goal lost')
+  assert.ok(mem.includes('a note') && mem.includes('another note'), 'notes lost')
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('concurrent rename + star + archive compose', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Compose', '')
+  await Promise.all([
+    renameProject(root, slug, { name: 'Composed' }),
+    setStarred(root, slug, true),
+  ])
+  let rec = (await listProjects(root)).find(r => r.slug === slug)
+  assert.equal(rec.name, 'Composed')
+  assert.equal(rec.starred, true)
+  await setArchived(root, slug, true)
+  rec = (await listProjects(root)).find(r => r.slug === slug)
+  assert.equal(rec.archived, true)
+  assert.equal(rec.starred, false, 'archiving unpins')
+  await rm(root, { recursive: true, force: true })
+})
+
+// ------------------------------------------------------------ assignments
+await test('setChatProject records, replaces, and clears', async () => {
+  const root = await freshRoot()
+  const a = await createProject(root, 'Alpha', '')
+  const b = await createProject(root, 'Beta', '')
+  await setChatProject(root, 's1', a.slug)
+  await setChatProject(root, 's2', b.slug)
+  let list = await listChatProjects(root)
+  assert.equal(list.length, 2)
+  // moving s1 again replaces its record (one record per session)
+  await setChatProject(root, 's1', b.slug)
+  list = await listChatProjects(root)
+  assert.equal(list.filter(x => x.sessionId === 's1').length, 1)
+  assert.equal(list.find(x => x.sessionId === 's1').slug, b.slug)
+  // clearing removes the record
+  await setChatProject(root, 's1', null)
+  list = await listChatProjects(root)
+  assert.ok(!list.some(x => x.sessionId === 's1'))
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('setChatProject validates slug and project existence', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Guard', '')
+  await assert.rejects(setChatProject(root, 's', '../evil'), /invalid slug/)
+  await assert.rejects(setChatProject(root, 's', 'no-such-project'), /no such project/)
+  await setChatProject(root, 's', slug) // valid one works
+  assert.equal((await listChatProjects(root)).length, 1)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('deleteProject clears its chat assignments', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Doomed', '')
+  await setChatProject(root, 's1', slug)
+  await deleteProject(root, slug)
+  assert.equal((await listChatProjects(root)).length, 0)
+  await rm(root, { recursive: true, force: true })
+})
+
+// ------------------------------------------------------------------ guards
+await test('isValidSlug accepts slugs, rejects traversal', () => {
+  assert.ok(isValidSlug('My-Project_1'))
+  assert.ok(isValidSlug('A'))
+  assert.ok(!isValidSlug(''))
+  assert.ok(!isValidSlug('../etc'))
+  assert.ok(!isValidSlug('a/b'))
+  assert.ok(!isValidSlug('a'.repeat(61)))
+  assert.ok(isValidSlug('a'.repeat(60)))
+  assert.ok(!isValidSlug(42))
+})
+
+await test('slugify strips unsafe chars and caps length', () => {
+  assert.equal(slugify('My Great Project!'), 'My-Great-Project')
+  assert.throws(() => slugify('  '), /invalid name/)
+  assert.equal(slugify('x'.repeat(100)).length, 60)
+})
+
+await test('withRootLock serializes overlapping work', async () => {
+  const root = await freshRoot()
+  const order = []
+  await Promise.all([
+    withRootLock(root, async () => { order.push('a-start'); await new Promise(r => setTimeout(r, 30)); order.push('a-end'); return 1 }),
+    withRootLock(root, async () => { order.push('b-start'); order.push('b-end'); return 2 }),
+  ])
+  assert.deepEqual(order, ['a-start', 'a-end', 'b-start', 'b-end'])
+  await rm(root, { recursive: true, force: true })
+})
+
+console.log(process.exitCode ? 'CORE TESTS: FAILURES' : `ALL ${passed} CORE TESTS PASSED`)
