@@ -19,7 +19,7 @@ import {
   listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
-  setChatProject, listChatProjects,
+  setChatProject, listChatProjects, pruneChatProjects,
 } from './core.js'
 
 // Re-export the core so the test suite can drive it directly (and so the
@@ -299,6 +299,21 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
       // from cwd basenames.
       path: '/api/deep-projects/assignments', methods: ['GET'],
       handle: async () => json({ ok: true, assignments: await listChatProjects(root) }),
+    },
+    {
+      // W10: drop move records for chats that no longer exist. The client
+      // posts the live session ids from its sessions list; dsh has no
+      // session-delete event to hook, so this pull-based prune is the way.
+      path: '/api/deep-projects/assignments-prune', methods: ['POST'],
+      handle: async (request) => {
+        let body: { live?: unknown } = {}
+        try { body = await request.json() } catch { /* fall through */ }
+        if (!Array.isArray(body.live) || body.live.some(id => typeof id !== 'string' || !id)) {
+          return json({ ok: false, code: 'badBody', error: 'live: array of session ids required' }, 400)
+        }
+        await pruneChatProjects(root, body.live as string[])
+        return json({ ok: true })
+      },
     },
     {
       path: '/api/deep-projects/knowledge-delete', methods: ['POST'],

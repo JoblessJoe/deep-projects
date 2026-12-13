@@ -125,8 +125,10 @@ apply/lifecycle crashes in the meantime.
 `knowledge-upload` reads the full body before checking the 30 MB cap. Fine
 for a local GUI; note only.
 
-### W10. Assignment records for deleted chats (minor, new)
-`.projects.json` assignments accumulate for sessions that were deleted in dsh
-(no delete RPC exists to hook). They are inert (lookup is by live session id)
-but grow unbounded. Plan: prune on `agent/created`-time or when the client
-reports the live session set; low priority.
+### W10. Assignment records for deleted chats (minor, new) — ✅ FIXED (2026-12-13)
+`.projects.json` assignments accumulated for sessions deleted in dsh (no
+delete RPC/event exists to hook). Fix: a `POST /assignments-prune` route
+takes the client's live session-id list and drops records for the rest; the
+client subscribes to the sessions list and prunes (throttled to once a
+minute, only when it holds records, skipped while a request is in flight).
+Tested in `test-core.mjs` + smoke §11b.

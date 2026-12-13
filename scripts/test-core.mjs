@@ -158,6 +158,22 @@ await test('deleteProject clears its chat assignments', async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+await test('pruneChatProjects keeps live, drops dead records', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Prune', '')
+  await setChatProject(root, 'alive-1', slug)
+  await setChatProject(root, 'alive-2', slug)
+  await setChatProject(root, 'deleted-1', slug)
+  await mod.pruneChatProjects(root, ['alive-1', 'alive-2'])
+  const list = await listChatProjects(root)
+  assert.equal(list.length, 2)
+  assert.ok(list.every(a => a.sessionId !== 'deleted-1'))
+  // pruning with an empty live set clears everything (caller error, but safe)
+  await mod.pruneChatProjects(root, [])
+  assert.equal((await listChatProjects(root)).length, 0)
+  await rm(root, { recursive: true, force: true })
+})
+
 // ------------------------------------------------------------------ guards
 await test('isValidSlug accepts slugs, rejects traversal', () => {
   assert.ok(isValidSlug('My-Project_1'))
