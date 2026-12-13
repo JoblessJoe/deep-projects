@@ -120,5 +120,17 @@ assert.equal(r.body.ok, true)
 r = await call('/api/deep-projects/list', '/api/deep-projects/list')
 assert.equal(r.body.projects.length, 0)
 
+// 10. slug guard: traversal slugs are rejected by routes AND by the agent
+//     tools (which take slugs from model output and reach rm()/writeFile())
+r = await call('/api/deep-projects/detail', '/api/deep-projects/detail?slug=..%2Fevil')
+assert.equal(r.status, 400); assert.equal(r.body.code, 'badSlug')
+await assert.rejects(tools.projects_delete.execute({ slug: '../evil' }), /invalid slug/)
+await assert.rejects(tools.projects_set_memory.execute({ slug: '..\\evil', text: 'x' }), /invalid slug/)
+await assert.rejects(tools.projects_read.execute({ slug: 'a/b' }), /invalid slug/)
+// a 61-char slug is too long; 60 is fine (and must not have been created)
+await assert.rejects(tools.projects_delete.execute({ slug: 'a'.repeat(61) }), /invalid slug/)
+r = await call('/api/deep-projects/list', '/api/deep-projects/list')
+assert.equal(r.body.projects.length, 0)
+
 await rm(root, { recursive: true, force: true })
 console.log('ALL ROUTE TESTS PASSED')

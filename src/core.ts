@@ -35,6 +35,18 @@ const STATE_NAME = '.projects.json'
 const AGENTS_NAME = 'AGENTS.md'
 const KNOWLEDGE_DIR = 'knowledge'
 
+/** A slug is one path segment: alphanumerics, dashes, underscores, 1-60 chars.
+ *  Every exported function that joins a slug into a filesystem path validates
+ *  it first: the agent tools take slugs from model output, so a malformed
+ *  slug (e.g. "../../etc") must never reach join()/rm()/writeFile(). */
+const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/
+export function isValidSlug(slug: unknown): slug is string {
+  return typeof slug === 'string' && SLUG_RE.test(slug)
+}
+function assertSlug(slug: string): void {
+  if (!isValidSlug(slug)) throw new Error('invalid slug: ' + JSON.stringify(String(slug).slice(0, 80)))
+}
+
 const DEFAULT_AGENTS = `# Project instructions
 
 Describe the project, its conventions, and anything the agent should always
@@ -63,6 +75,7 @@ const GOAL_CLOSE = '\n<!-- /dsh-projects:goal -->\n'
 const GOAL_MAX = 2000
 
 async function memoryFile(root: string, slug: string): Promise<string> {
+  assertSlug(slug)
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
   const dir = join(root, slug)
@@ -206,6 +219,7 @@ export async function listProjects(root: string): Promise<ProjectRecord[]> {
 }
 
 export async function getProject(root: string, slug: string): Promise<ProjectDetail | null> {
+  assertSlug(slug)
   const records = await listProjects(root)
   const rec = records.find(r => r.slug === slug)
   if (!rec) return null
@@ -252,6 +266,7 @@ export async function createProject(
 }
 
 export async function deleteProject(root: string, slug: string): Promise<void> {
+  assertSlug(slug)
   const records = (await listProjects(root)).filter(r => r.slug !== slug)
   await saveState(root, records)
   await rm(join(root, slug), { recursive: true, force: true })
@@ -267,6 +282,7 @@ export async function setArchived(root: string, slug: string, archived: boolean)
 }
 
 async function setFlag(root: string, slug: string, patch: Partial<Pick<ProjectRecord, 'starred' | 'archived'>>): Promise<ProjectRecord | null> {
+  assertSlug(slug)
   const records = await listProjects(root)
   const rec = records.find(r => r.slug === slug)
   if (!rec) return null
@@ -276,6 +292,7 @@ async function setFlag(root: string, slug: string, patch: Partial<Pick<ProjectRe
 }
 
 export async function setInstructions(root: string, slug: string, text: string): Promise<void> {
+  assertSlug(slug)
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
   await writeFile(join(root, slug, AGENTS_NAME), text)
@@ -285,6 +302,7 @@ export async function setInstructions(root: string, slug: string, text: string):
 export async function renameProject(
   root: string, slug: string, patch: { name?: string; description?: string },
 ): Promise<ProjectRecord> {
+  assertSlug(slug)
   const records = await listProjects(root)
   const rec = records.find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
@@ -307,6 +325,7 @@ export async function renameProject(
 export async function importKnowledge(
   root: string, slug: string, src: string,
 ): Promise<string> {
+  assertSlug(slug)
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
   const destDir = join(root, slug, KNOWLEDGE_DIR)
@@ -321,6 +340,7 @@ export async function importKnowledge(
 export async function deleteKnowledge(
   root: string, slug: string, name: string,
 ): Promise<void> {
+  assertSlug(slug)
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
   // path traversal guard: only plain filenames
