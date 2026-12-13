@@ -138,5 +138,13 @@ r = await call('/api/deep-projects/assignments', '/api/deep-projects/assignments
 assert.equal(r.status, 200); assert.equal(r.body.ok, true)
 assert.ok(Array.isArray(r.body.assignments))
 
+// 11b. assignments-prune (W10): records for dead chats are dropped, live ones kept
+r = await call('/api/deep-projects/assignments-prune', '/api/deep-projects/assignments-prune',
+  { method: 'POST', body: JSON.stringify({ live: [] }) })
+assert.equal(r.status, 200); assert.equal(r.body.ok, true)
+r = await call('/api/deep-projects/assignments-prune', '/api/deep-projects/assignments-prune',
+  { method: 'POST', body: JSON.stringify({ live: 'nope' }) })
+assert.equal(r.status, 400); assert.equal(r.body.code, 'badBody')
+
 await rm(root, { recursive: true, force: true })
 console.log('ALL ROUTE TESTS PASSED')
