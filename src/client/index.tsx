@@ -534,36 +534,49 @@ function sessionsFor(project: ProjectRow | null, all: SessionRow[]): SessionRow[
 async function startProjectChat(cwd: string): Promise<void> {
   const ctx = appCtx
   if (!ctx) return
-  const sessions = ctx.get('sessions') as unknown as { create(opts?: { cwd?: string }): Promise<string> }
-  const id = await sessions.create({ cwd })
-  const ws = ctx.get('uiWorkspace') as unknown as { openSession(target: string): void }
-  ws.openSession(id)
+  try {
+    const sessions = ctx.get('sessions') as unknown as { create(opts?: { cwd?: string }): Promise<string> }
+    const id = await sessions.create({ cwd })
+    const ws = ctx.get('uiWorkspace') as unknown as { openSession(target: string): void }
+    ws.openSession(id)
+  } catch (e) {
+    console.error('deep-projects: could not start project chat', e)
+  }
 }
 
 type ChatStatus = { running?: boolean; pendingInteraction?: { kind?: string }; completionUnread?: boolean }
 const NO_STATUS: ReadonlyMap<string, ChatStatus> = new Map()
+// Stable store handles: inline subscribe/getSnapshot closures would be new
+// identities every render, and useSyncExternalStore resubscribes on every
+// change — ChatStatusDot renders once per chat row, so keep these module-level.
+const sessionStatusStore = {
+  subscribe(cb: () => void): () => void {
+    const src = (appCtx?.get('uiSession') as any)?.sessionStatus
+    return src?.subscribe(cb) ?? (() => {})
+  },
+  getSnapshot(): ReadonlyMap<string, ChatStatus> {
+    return (appCtx?.get('uiSession') as any)?.sessionStatus?.getSnapshot() ?? NO_STATUS
+  },
+}
+const sessionListStore = {
+  subscribe(cb: () => void): () => void {
+    return appCtx?.sessions.list?.subscribe(cb) ?? (() => {})
+  },
+  getSnapshot(): any {
+    return appCtx?.sessions.list?.getSnapshot() ?? EMPTY_SESSIONS
+  },
+}
 /** dsh's sidebar status dot for a chat: orange = waits for you, spinner = running
  * (itself or a subagent), green = finished unread. Nothing when idle, like dsh. */
 function ChatStatusDot({ sessionId }: { sessionId: string }): ReactNode {
-  const src = (appCtx?.get('uiSession') as any)?.sessionStatus as { getSnapshot(): ReadonlyMap<string, ChatStatus>; subscribe(cb: () => void): () => void } | undefined
-  const statuses = useSyncExternalStore(cb => src?.subscribe(cb) ?? (() => {}), () => src?.getSnapshot() ?? NO_STATUS)
-  const sl = appCtx?.sessions.list
-  const list = useSyncExternalStore(cb => sl?.subscribe(cb) ?? (() => {}), () => sl?.getSnapshot() ?? EMPTY_SESSIONS) as any
+  const statuses = useSyncExternalStore(sessionStatusStore.subscribe, sessionStatusStore.getSnapshot)
+  const list = useSyncExternalStore(sessionListStore.subscribe, sessionListStore.getSnapshot) as any
   const runs = (id: string) => (statuses.get(id)?.running ?? list.byId[id]?.running) === true
   const s = statuses.get(sessionId)
   const pending = ['approval', 'plan-review', 'question'].includes(s?.pendingInteraction?.kind ?? '')
   const subRunning = (list.projectionsBySession?.[sessionId]?.values?.subagentCatalog ?? []).some((c: { id: string }) => runs(c.id))
   const state = pending ? 'warning' : runs(sessionId) || subRunning ? 'ongoing' : s?.completionUnread ? 'done' : null
   return state ? <span className="dshpx-dot"><StateDot state={state} /></span> : null
-}
-
-function relTime(ts: number): string {
-  const d = Date.now() - ts
-  if (d < 60_000) return 'now'
-  if (d < 3_600_000) return Math.round(d / 60_000) + 'm'
-  if (d < 86_400_000) return Math.round(d / 3_600_000) + 'h'
-  if (d < 7 * 86_400_000) return Math.round(d / 86_400_000) + 'd'
-  return new Date(ts).toLocaleDateString()
 }
 
 // ---------------------------------------------------------------------------
@@ -893,7 +906,7 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
   }
   const togglePin = async () => {
     if (!detail) return
-    await postJson('star?slug=' + encodeURIComponent(detail.slug), { starred: !detail.starred })
+    await postJson('star?slug=' + encodeURIComponent(detail.slug), { starred: !detail.starred }).catch(() => {})
     notifyChanged()
   }
 
@@ -930,7 +943,7 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
               {detail.description && <p className="dshpx-desc">{detail.description}</p>}
               {detail.archived && (
                 <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" type="button" style={{ alignSelf: 'flex-start' }}
-                  onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }); notifyChanged() }}>
+                  onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyChanged() }}>
                   <UnarchiveIcon size={14} /> {t('menu.unarchive')}
                 </button>
               )}
@@ -1436,12 +1449,18 @@ function ProjectHeaderButton(props: PropsRuntime<'conversation.session.header.ut
   const cwd = useSessions(s => cwdOf(s.byId[sessionId] as SessionRow | undefined))
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
 
+  // Reload on mount AND whenever a project changes elsewhere (create/move/
+  // delete/pin) — a one-shot fetch goes stale for the life of the component.
   useEffect(() => {
     let live = true
-    getJson('list')
-      .then((r) => { if (live) setRows(r?.ok ? (r.projects ?? []) : null) })
-      .catch(() => { if (live) setRows(null) })
-    return () => { live = false }
+    const load = (): void => {
+      getJson('list')
+        .then((r) => { if (live) setRows(r?.ok ? (r.projects ?? []) : null) })
+        .catch(() => { if (live) setRows(null) })
+    }
+    load()
+    changeListeners.add(load)
+    return () => { live = false; changeListeners.delete(load) }
   }, [])
 
   const inProject = useMemo(() => {
@@ -1504,13 +1523,13 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
   }
   const togglePin = async () => {
     if (!detail) return
-    await postJson('star?slug=' + encodeURIComponent(detail.slug), { starred: !detail.starred })
+    await postJson('star?slug=' + encodeURIComponent(detail.slug), { starred: !detail.starred }).catch(() => {})
     notifyChanged()
   }
   const remove = async () => {
     if (!detail) return
     if (!await confirmDelete(detail.name)) return
-    await postJson('delete?slug=' + encodeURIComponent(detail.slug))
+    await postJson('delete?slug=' + encodeURIComponent(detail.slug)).catch(() => {})
     select(null)
     notifyChanged()
   }
@@ -1548,7 +1567,7 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
               <div className="dshpx-head-actions">
                 {detail.archived && (
                   <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" type="button"
-                    onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }); notifyChanged() }}>
+                    onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyChanged() }}>
                     <UnarchiveIcon size={14} /> {t('menu.unarchive')}
                   </button>
                 )}
@@ -1604,12 +1623,18 @@ function ProjectInfoBody(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLo
   const cwd = useSessions(s => cwdOf(s.byId[sessionId] as SessionRow | undefined))
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
 
+  // Reload on mount AND whenever a project changes elsewhere (create/move/
+  // delete/pin) — a one-shot fetch goes stale for the life of the component.
   useEffect(() => {
     let live = true
-    getJson('list')
-      .then((r) => { if (live) setRows(r?.ok ? (r.projects ?? []) : null) })
-      .catch(() => { if (live) setRows(null) })
-    return () => { live = false }
+    const load = (): void => {
+      getJson('list')
+        .then((r) => { if (live) setRows(r?.ok ? (r.projects ?? []) : null) })
+        .catch(() => { if (live) setRows(null) })
+    }
+    load()
+    changeListeners.add(load)
+    return () => { live = false; changeListeners.delete(load) }
   }, [])
 
   const project = useMemo(() => {
@@ -1730,7 +1755,7 @@ function InstructionsEditor({
 
   const save = async () => {
     setStatus('saving')
-    const d = await postJson('instructions?slug=' + encodeURIComponent(detail.slug), { text })
+    const d = await postJson('instructions?slug=' + encodeURIComponent(detail.slug), { text }).catch(() => null)
     setStatus(d?.ok ? 'saved' : 'error')
     if (d?.ok) onChange()
   }
@@ -1776,7 +1801,7 @@ function KnowledgeFiles({
           'knowledge-upload?slug=' + encodeURIComponent(detail.slug) +
             '&name=' + encodeURIComponent(f.name),
           bytes,
-        )
+        ).catch(() => {})
       }
     } finally {
       setBusy(false)
@@ -1791,7 +1816,7 @@ function KnowledgeFiles({
   }
 
   const remove = async (name: string) => {
-    await postJson('knowledge-delete?slug=' + encodeURIComponent(detail.slug) + '&name=' + encodeURIComponent(name))
+    await postJson('knowledge-delete?slug=' + encodeURIComponent(detail.slug) + '&name=' + encodeURIComponent(name)).catch(() => {})
     onChange()
   }
 
@@ -1971,9 +1996,17 @@ function applyInner(ctx: ClientContext): void {
     mo.observe(document.body, { childList: true, subtree: true })
     return () => { mo.disconnect(); document.removeEventListener('pointermove', track, true) }
   }, 'deep-projects: submenu fit')
-  const loadTargets = () => { getJson('list').then((r) => { moveTargets = r?.ok ? (r.projects ?? []) : [] }).catch(() => {}) }
-  loadTargets()
-  changeListeners.add(loadTargets)
+  // Move targets for the chat "…" menu, kept fresh via the change bus. Wrapped
+  // in an effect so hot reload removes the old listener (a bare
+  // changeListeners.add would leak one fetch-per-reload forever).
+  ctx.effect(() => {
+    const loadTargets = (): void => {
+      getJson('list').then((r) => { moveTargets = r?.ok ? (r.projects ?? []) : [] }).catch(() => {})
+    }
+    loadTargets()
+    changeListeners.add(loadTargets)
+    return () => { changeListeners.delete(loadTargets) }
+  }, 'deep-projects: move targets')
 
   // Pinnable sidebar launcher — the shell's built-in pin system
   // (sidebar.panellist.actions / "More" menu) shows/hides this row.

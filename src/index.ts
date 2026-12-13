@@ -18,7 +18,7 @@ import { appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
 import {
   listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
-  appendNote, readNotes, setNotes, setGoal,
+  appendNote, readNotes, setNotes, setGoal, isValidSlug,
 } from './core.js'
 
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 // per-file knowledge upload cap
@@ -74,7 +74,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
 
   const guard = (request: Request): Response | null => {
     const slug = parse(request).get('slug') ?? ''
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(slug)) {
+    if (!isValidSlug(slug)) {
       return fail(request, new Error(`invalid slug ${JSON.stringify(slug)}`), 'badSlug', 400)
     }
     return null
@@ -139,6 +139,9 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         if (typeof body.description === 'string' && body.description.length > 500) {
           return json({ ok: false, code: 'badName', error: 'description too long (max 500)' }, 400)
         }
+        if (typeof body.goal === 'string' && body.goal.trim().length > 2000) {
+          return json({ ok: false, code: 'goalTooLong', error: 'goal too long (max 2000)' }, 400)
+        }
         try {
           const project = await renameProject(root, parse(request).get('slug')!, {
             name, description: typeof body.description === 'string' ? body.description : undefined,
@@ -191,6 +194,10 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         try { body = await request.json() } catch { /* fall through */ }
         if (typeof body.text !== 'string') {
           return json({ ok: false, code: 'badText', error: 'text required' }, 400)
+        }
+        // content-length can be absent or lying; check what we actually parsed.
+        if (body.text.length > 512 * 1024) {
+          return json({ ok: false, code: 'bodyTooLarge', error: 'instructions too large' }, 413)
         }
         try {
           await setInstructions(root, parse(request).get('slug')!, body.text)
@@ -592,7 +599,7 @@ export function apply(ctx: any): void {
         if (!agent) return json({ ok: false, code: 'notLoaded', error: 'chat is not loaded' }, 409)
         let target: string
         if (body.slug) {
-          if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
+          if (!isValidSlug(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
           target = join(root, body.slug)
         } else {
           const original: string | undefined = agent.session.header?.cwd
