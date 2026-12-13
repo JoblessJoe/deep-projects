@@ -59,55 +59,74 @@ resubscribes on every identity change. Fix: module-level stable store handles
 `.claude/` (session handoffs) was untracked in the repo; added to
 `.gitignore` so it can never be committed by accident.
 
+### W1. Silent degradation when dsh hooks miss — ✅ FIXED (2026-12-13, weakspot pass)
+`src/client/index.tsx`: the sidebar seat (keys on dsh's `_regionArea` class),
+the wrapped hero/composer slots, and the model-picker slot all degraded
+silently when a dsh update renamed or removed them. Now each warns once in
+the console with the slot/class name it looked for. (Upstream seats remain
+the real fix — see plan below.)
+
+### W2. Uncoalesced document-wide MutationObservers — ✅ FIXED (2026-12-13, weakspot pass)
+The seat observer and the submenu-fit observer each ran their callback on
+every DOM mutation app-wide. Both now coalesce to one pass per animation
+frame (and cancel pending frames on dispose). Still watching `document.body`
+(scoping to a narrower root is fragile against dsh re-renders), but the
+per-mutation cost is now one rAF check.
+
+### W3. Blank draft-session pile-up — ✅ FIXED (2026-12-13, weakspot pass)
+`useDraftSession` used to snapshot-find-then-create, so two views opening
+the same project at once could mint two drafts. It now passes the candidate
+blank's id to dsh's own `create({cwd, sessionId})`, which re-validates
+blankness under its writer and reuses or mints atomically — at most one
+blank draft per project folder.
+
+### W4. Read-modify-write races — ✅ FIXED (2026-12-13, weakspot pass)
+`src/core.ts`: a per-root promise lock (`withRootLock`) now serializes every
+mutating core operation: memory appends/replaces, goal sets, project create
+(slug choice is inside the lock — no more TOCTOU), rename, flags, delete,
+and assignment writes. Concurrent agent tools can no longer lose writes.
+Regression tests: `scripts/test-core.mjs` (25 concurrent appends, 6
+concurrent same-name creates, goal+note race).
+
+### W5. Chat→project matching guessed from folder names — ✅ FIXED (2026-12-13, weakspot pass)
+The old `inProject` fallback claimed ANY folder outside the root whose
+basename equalled a slug (project `notes` would claim `~/notes`). Replaced
+with an explicit move record: the `/move` route now writes a
+`{sessionId, slug}` assignment into `.projects.json` (versioned state shape,
+legacy arrays migrate on load), a `/assignments` route serves them, and the
+client matches chats by record first, cwd prefix second. Deleting a project
+clears its assignments. Tested in `test-core.mjs`.
+
+### W7. projects_list tool hid nothing about archived — ✅ FIXED (2026-12-13, weakspot pass)
+Tool description and output schema now mention the `archived` flag.
+
+### W9. Silent "Chat" scratch project — ✅ FIXED (2026-12-13, weakspot pass)
+README Install section documents the auto-created `Chat` project and how to
+remove it.
+
 ## Open weaknesses / improvement plan (not fixed — needs decisions)
 
-### W1. Fragile hooks into dsh internals (architecture, highest value)
-Four integrations depend on dsh implementation details and degrade silently
-when dsh changes: `mountSidebarSeat` keys on CSS-module class names
-(`_regionArea`); `wrapStockSlot` mutates `entry.component` of dsh's slot
-entries; `ModelPicker` renders dsh's slot component with guessed props; hero
-CSS matches `[class$="_heroWorkspaceRow"]`.
-Plan: feature-detect each hook and `console.warn` loudly on miss (cheap,
-do first); then propose upstream seats in dsh (a `sidebar.projects` group and
-a "chat in external folder" composer flag) so the wraps can be deleted.
-
-### W2. Two global MutationObservers on document.body (performance)
-The sidebar seat and the submenu-fit effect each observe *every* DOM mutation
-app-wide (subtree: true) and run querySelector + getBoundingClientRect loops
-per mutation. Noticeable in large sessions with many chats.
-Plan: scope both observers to the sidebar container / menu portal root, and
-coalesce with requestAnimationFrame.
-
-### W3. Blank draft sessions accumulate (data hygiene)
-`useDraftSession` creates (or reuses) one empty session per project purely to
-host the model picker. Blanks are hidden from every list but live on disk
-forever. Plan: reuse the *newest* blank regardless of creation order, or ask
-dsh for a session-less model picker; consider a cleanup of long-idle blanks.
-
-### W4. Read-modify-write races (correctness)
-`appendNote`/`setNotes` are unsynchronized: two agents writing memory at once
-lose one write; `createProject` slug choice is TOCTOU. Plan: a tiny promise
-mutex keyed by slug in core.ts + retry-on-collision in createProject.
-
-### W5. inProject fallback can mis-claim chats (correctness)
-The "survives folder moves" fallback treats any folder outside the root whose
-basename equals a slug as that project (project `notes` would claim
-`~/notes`). Plan: persist the chat→project mapping (`.projects.json`) instead
-of inferring from cwd, or drop the fallback.
+### W1b. Upstream dsh seats (the real fix for W1)
+The warnings make breakage visible, but the hooks are still fragile. Plan:
+propose upstream (a) a `sidebar.projects` group seat between panel rows and
+the workspace list, and (b) a composer flag for "cwd outside any workspace"
+so project chats don't need the input-bar wrap. Until then the console
+warnings are the canary.
 
 ### W6. No typecheck gate (tooling)
 `tsconfig.json` exists but `@types/react` and the dsh client types aren't
-installed and the build (esbuild) never typechecks. Plan: add devDependencies
-+ a `typecheck` script, wire into CI before release.
-
-### W7. projects_list tool hides nothing (polish)
-The tool returns archived projects; the description doesn't mention them.
-Plan: mention `archived` in the description or filter server-side.
+installed (npm cache is read-only in this environment), and esbuild never
+typechecks. Plan: add devDependencies + a `typecheck` script once installable,
+wire into CI before release. The client simulation
+(`scripts/simulate-client.mjs`, runs in `npm test`) catches import-time and
+apply/lifecycle crashes in the meantime.
 
 ### W8. Upload buffers whole file in memory (minor)
 `knowledge-upload` reads the full body before checking the 30 MB cap. Fine
 for a local GUI; note only.
 
-### W9. Scratch "Chat" project auto-created (transparency)
-The first new-chat-picker open silently creates a project named "Chat".
-Plan: document in README install section, or create lazily on first pick.
+### W10. Assignment records for deleted chats (minor, new)
+`.projects.json` assignments accumulate for sessions that were deleted in dsh
+(no delete RPC exists to hook). They are inert (lookup is by live session id)
+but grow unbounded. Plan: prune on `agent/created`-time or when the client
+reports the live session set; low priority.

@@ -23,6 +23,16 @@ export type ProjectRecord = {
   createdAt: string
 }
 
+/** Which project a chat belongs to, as recorded by an explicit move. */
+export type ChatAssignment = { sessionId: string; slug: string | null; at: string }
+
+export type ProjectsState = {
+  /** Version marker: an array at the top level is the legacy record-list shape. */
+  version?: number
+  records: ProjectRecord[]
+  assignments: ChatAssignment[]
+}
+
 export type KnowledgeFile = { name: string; size: number; mtime: number }
 
 export type ProjectDetail = ProjectRecord & {
@@ -123,13 +133,18 @@ export async function readNotes(root: string, slug: string): Promise<string> {
   return (await readMemory(root, slug)).body
 }
 
-/** Replace the whole memory body (header and goal are kept). Returns the body. */
-export async function setNotes(root: string, slug: string, text: string): Promise<string> {
+/** Unlocked body replacement; callers that read-then-write must hold withRootLock. */
+async function setNotesUnlocked(root: string, slug: string, text: string): Promise<string> {
   const { path, goal } = await readMemory(root, slug)
   const body = parseMemory(text).body.trim()
   if (body.length > MEMORY_MAX) throw new Error(`memory too long (max ${MEMORY_MAX} chars)`)
   await writeMemory(path, goal, body)
   return body ? body + '\n' : ''
+}
+
+/** Replace the whole memory body (header and goal are kept). Returns the body. */
+export async function setNotes(root: string, slug: string, text: string): Promise<string> {
+  return withRootLock(root, () => setNotesUnlocked(root, slug, text))
 }
 
 /** Read the project goal ('' when unset). */
@@ -139,21 +154,25 @@ export async function readGoal(root: string, slug: string): Promise<string> {
 
 /** Set the project goal (empty clears it). Lives in the auto-loaded memory file so every chat sees it. */
 export async function setGoal(root: string, slug: string, text: string): Promise<string> {
-  const { path, body } = await readMemory(root, slug)
-  const goal = text.trim()
-  if (goal.length > GOAL_MAX) throw new Error(`goal too long (max ${GOAL_MAX} chars)`)
-  await writeMemory(path, goal, body.trim())
-  return goal
+  return withRootLock(root, async () => {
+    const { path, body } = await readMemory(root, slug)
+    const goal = text.trim()
+    if (goal.length > GOAL_MAX) throw new Error(`goal too long (max ${GOAL_MAX} chars)`)
+    await writeMemory(path, goal, body.trim())
+    return goal
+  })
 }
 
 /** Append one dated memory bullet. Returns the full memory body. */
 export async function appendNote(root: string, slug: string, text: string): Promise<string> {
-  const body = text.trim().replace(/\s+/g, ' ')
-  if (!body) throw new Error('empty note')
-  if (body.length > 2000) throw new Error('note too long (max 2000 chars)')
-  const existing = (await readNotes(root, slug)).trimEnd()
-  const stamp = new Date().toISOString().slice(0, 10)
-  return setNotes(root, slug, (existing ? existing + '\n' : '') + `- ${body} _(${stamp})_`)
+  return withRootLock(root, async () => {
+    const body = text.trim().replace(/\s+/g, ' ')
+    if (!body) throw new Error('empty note')
+    if (body.length > 2000) throw new Error('note too long (max 2000 chars)')
+    const existing = (await readMemory(root, slug)).body.trimEnd()
+    const stamp = new Date().toISOString().slice(0, 10)
+    return setNotesUnlocked(root, slug, (existing ? existing + '\n' : '') + `- ${body} _(${stamp})_`)
+  })
 }
 
 export function slugify(name: string): string {
@@ -168,28 +187,47 @@ export function slugify(name: string): string {
 
 function statePath(root: string) { return join(root, STATE_NAME) }
 
-export async function loadState(root: string): Promise<ProjectRecord[]> {
+/** Serializes every mutating core operation on one root, so concurrent
+ *  agent/tool calls can't lose writes or race slug choice (read-modify-write
+ *  on .projects.json and AGENTS.local.md is otherwise unprotected). */
+const rootLocks = new Map<string, Promise<unknown>>()
+export async function withRootLock<T>(root: string, action: () => Promise<T>): Promise<T> {
+  const prev = rootLocks.get(root) ?? Promise.resolve()
+  const run = prev.then(action, action)
+  rootLocks.set(root, run.catch(() => {}))
+  return run
+}
+
+export async function loadState(root: string): Promise<ProjectsState> {
   try {
     const raw = await readFile(statePath(root), 'utf8')
     const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed)) return parsed as ProjectRecord[]
+    if (Array.isArray(parsed)) return { records: parsed as ProjectRecord[], assignments: [] }
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.records)) {
+      return {
+        version: 1,
+        records: parsed.records as ProjectRecord[],
+        assignments: Array.isArray(parsed.assignments) ? parsed.assignments as ChatAssignment[] : [],
+      }
+    }
   } catch { /* first run or corrupt → rebuild from disk */ }
-  return reconcile(root, [])
+  return reconcile(root, { records: [], assignments: [] })
 }
 
-async function saveState(root: string, records: ProjectRecord[]): Promise<void> {
+async function saveState(root: string, state: ProjectsState): Promise<void> {
   await mkdir(root, { recursive: true })
-  await writeFile(statePath(root), JSON.stringify(records, null, 2))
+  await writeFile(statePath(root), JSON.stringify({ version: 1, ...state }, null, 2))
 }
 
 /** Disk is truth: rebuild the cache from directories that look like projects. */
-async function reconcile(root: string, records: ProjectRecord[]): Promise<ProjectRecord[]> {
+async function reconcile(root: string, state: ProjectsState): Promise<ProjectsState> {
+  const records = state.records
   let entries: string[] = []
   try {
     entries = (await readdir(root)).filter(n =>
       !n.startsWith('.') && !n.endsWith(STATE_NAME))
   } catch {
-    return records
+    return state
   }
   const bySlug = new Map(records.map(r => [r.slug, r]))
   const out: ProjectRecord[] = []
@@ -206,16 +244,56 @@ async function reconcile(root: string, records: ProjectRecord[]): Promise<Projec
       createdAt: new Date().toISOString(),
     })
   }
-  return out
+  return { ...state, records: out }
 }
 
 export async function listProjects(root: string): Promise<ProjectRecord[]> {
-  const records = await loadState(root)
-  const reconciled = await reconcile(root, records)
-  if (reconciled.length !== records.length) {
+  return (await loadFullState(root)).records
+}
+
+/** Loaded + reconciled full state; persists when reconciliation changed records. */
+async function loadFullState(root: string): Promise<ProjectsState> {
+  const state = await loadState(root)
+  const reconciled = await reconcile(root, state)
+  if (reconciled.records.length !== state.records.length) {
     await saveState(root, reconciled)
   }
   return reconciled
+}
+
+/** Record that a chat was explicitly moved into (slug) or out of (null) a project. */
+export async function setChatProject(root: string, sessionId: string, slug: string | null): Promise<void> {
+  await withRootLock(root, async () => {
+    const state = await loadFullState(root)
+    if (slug !== null) {
+      assertSlug(slug)
+      if (!state.records.some(r => r.slug === slug)) throw new Error('no such project')
+    }
+    const at = new Date().toISOString()
+    const rest = state.assignments.filter(a => a.sessionId !== sessionId)
+    await saveState(root, {
+      version: 1,
+      records: state.records,
+      assignments: slug === null ? rest : [...rest, { sessionId, slug, at }],
+    })
+  })
+}
+
+/** All recorded chat→project assignments (newest wins per session). */
+export async function listChatProjects(root: string): Promise<ChatAssignment[]> {
+  return (await loadFullState(root)).assignments
+}
+
+/** Drop assignments for sessions that no longer exist (best-effort caller hook). */
+export async function pruneChatProjects(root: string, liveSessionIds: readonly string[]): Promise<void> {
+  await withRootLock(root, async () => {
+    const state = await loadFullState(root)
+    const live = new Set(liveSessionIds)
+    const kept = state.assignments.filter(a => live.has(a.sessionId))
+    if (kept.length !== state.assignments.length) {
+      await saveState(root, { version: 1, records: state.records, assignments: kept })
+    }
+  })
 }
 
 export async function getProject(root: string, slug: string): Promise<ProjectDetail | null> {
@@ -244,32 +322,40 @@ export type CreateResult = { slug: string; name: string; description: string; cr
 export async function createProject(
   root: string, name: string, description: string,
 ): Promise<CreateResult> {
-  const records = await listProjects(root)
-  const slugs = new Set(records.map(r => r.slug))
-  let slug = slugify(name)
-  if (slugs.has(slug)) {
-    // find first free variant
-    let n = 2
-    while (slugs.has(`${slug}-${n}`)) n++
-    slug = `${slug}-${n}`
-  }
-  const dir = join(root, slug)
-  await mkdir(join(dir, KNOWLEDGE_DIR), { recursive: true })
-  await writeFile(join(dir, AGENTS_NAME), DEFAULT_AGENTS)
-  const createdAt = new Date().toISOString()
-  if (description.trim()) {
-    await writeFile(join(dir, 'README.md'), description.trim() + '\n')
-  }
-  records.push({ slug, name: name.trim(), description: description.trim() || undefined, createdAt })
-  await saveState(root, records)
-  return { slug, name: name.trim(), description: description.trim(), createdAt }
+  return withRootLock(root, async () => {
+    const state = await loadFullState(root)
+    const slugs = new Set(state.records.map(r => r.slug))
+    let slug = slugify(name)
+    if (slugs.has(slug)) {
+      // find first free variant (inside the lock: no TOCTOU against concurrent creates)
+      let n = 2
+      while (slugs.has(`${slug}-${n}`)) n++
+      slug = `${slug}-${n}`
+    }
+    const dir = join(root, slug)
+    await mkdir(join(dir, KNOWLEDGE_DIR), { recursive: true })
+    await writeFile(join(dir, AGENTS_NAME), DEFAULT_AGENTS)
+    const createdAt = new Date().toISOString()
+    if (description.trim()) {
+      await writeFile(join(dir, 'README.md'), description.trim() + '\n')
+    }
+    state.records.push({ slug, name: name.trim(), description: description.trim() || undefined, createdAt })
+    await saveState(root, state)
+    return { slug, name: name.trim(), description: description.trim(), createdAt }
+  })
 }
 
 export async function deleteProject(root: string, slug: string): Promise<void> {
   assertSlug(slug)
-  const records = (await listProjects(root)).filter(r => r.slug !== slug)
-  await saveState(root, records)
-  await rm(join(root, slug), { recursive: true, force: true })
+  await withRootLock(root, async () => {
+    const state = await loadFullState(root)
+    state.records = state.records.filter(r => r.slug !== slug)
+    // chats assigned to a deleted project fall out of it (cwd stays; the client
+    // then shows them as plain chats until moved again)
+    state.assignments = state.assignments.filter(a => a.slug !== slug)
+    await saveState(root, state)
+    await rm(join(root, slug), { recursive: true, force: true })
+  })
 }
 
 export async function setStarred(root: string, slug: string, starred: boolean): Promise<ProjectRecord | null> {
@@ -283,12 +369,14 @@ export async function setArchived(root: string, slug: string, archived: boolean)
 
 async function setFlag(root: string, slug: string, patch: Partial<Pick<ProjectRecord, 'starred' | 'archived'>>): Promise<ProjectRecord | null> {
   assertSlug(slug)
-  const records = await listProjects(root)
-  const rec = records.find(r => r.slug === slug)
-  if (!rec) return null
-  Object.assign(rec, patch)
-  await saveState(root, records)
-  return rec
+  return withRootLock(root, async () => {
+    const state = await loadFullState(root)
+    const rec = state.records.find(r => r.slug === slug)
+    if (!rec) return null
+    Object.assign(rec, patch)
+    await saveState(root, state)
+    return rec
+  })
 }
 
 export async function setInstructions(root: string, slug: string, text: string): Promise<void> {
@@ -303,22 +391,24 @@ export async function renameProject(
   root: string, slug: string, patch: { name?: string; description?: string },
 ): Promise<ProjectRecord> {
   assertSlug(slug)
-  const records = await listProjects(root)
-  const rec = records.find(r => r.slug === slug)
-  if (!rec) throw new Error('no such project')
-  if (patch.name !== undefined) {
-    const name = patch.name.trim()
-    if (!name || name.length > 60) throw new Error('name must be 1-60 chars')
-    rec.name = name
-  }
-  if (patch.description !== undefined) {
-    const d = patch.description.trim()
-    rec.description = d || undefined
-    if (d) await writeFile(join(root, slug, 'README.md'), d + '\n')
-    else await rm(join(root, slug, 'README.md'), { force: true })
-  }
-  await saveState(root, records)
-  return rec
+  return withRootLock(root, async () => {
+    const state = await loadFullState(root)
+    const rec = state.records.find(r => r.slug === slug)
+    if (!rec) throw new Error('no such project')
+    if (patch.name !== undefined) {
+      const name = patch.name.trim()
+      if (!name || name.length > 60) throw new Error('name must be 1-60 chars')
+      rec.name = name
+    }
+    if (patch.description !== undefined) {
+      const d = patch.description.trim()
+      rec.description = d || undefined
+      if (d) await writeFile(join(root, slug, 'README.md'), d + '\n')
+      else await rm(join(root, slug, 'README.md'), { force: true })
+    }
+    await saveState(root, state)
+    return rec
+  })
 }
 
 /** Copy a file (or directory) into <root>/<slug>/knowledge/. Returns the stored name. */

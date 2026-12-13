@@ -110,6 +110,8 @@ npx @deepseek-ai/dsh plugin --profile web add file:/path/to/deep-projects
 
 **Projects folder**: `~/deep-projects` by default. Set `DSH_PROJECTS_ROOT` in the dsh server's environment to use another folder.
 
+**The "Chat" project**: the first time you open the new-chat picker, the plugin creates one project named `Chat` (folder `~/deep-projects/Chat`). It is the home for chats started without a project — pick it from the picker or delete it like any other project (its folder is then removed; existing chats in it are kept).
+
 **Requirements**: the dsh web GUI, dsh 0.2.2 or newer (`engines.dsh`: `>=0.2.2-rc.1 <0.4.0-0`), Node 20+.
 
 ### No dsh patches needed

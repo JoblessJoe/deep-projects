@@ -91,7 +91,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/smoke.mjs"
+    "test": "node scripts/smoke.mjs && node scripts/test-core.mjs && node scripts/simulate-client.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

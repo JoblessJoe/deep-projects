@@ -132,5 +132,11 @@ await assert.rejects(tools.projects_delete.execute({ slug: 'a'.repeat(61) }), /i
 r = await call('/api/deep-projects/list', '/api/deep-projects/list')
 assert.equal(r.body.projects.length, 0)
 
+// 11. assignments route exists and answers (records are written by the move
+//     route, which needs a live dsh agent — covered at core level in test-core)
+r = await call('/api/deep-projects/assignments', '/api/deep-projects/assignments')
+assert.equal(r.status, 200); assert.equal(r.body.ok, true)
+assert.ok(Array.isArray(r.body.assignments))
+
 await rm(root, { recursive: true, force: true })
 console.log('ALL ROUTE TESTS PASSED')
