@@ -23,7 +23,7 @@ globalThis.document = {
   head: { appendChild() {} },
   addEventListener() {}, removeEventListener() {},
   querySelector: () => null, querySelectorAll: () => [],
-  body: {},
+  body: { appendChild: (e) => e },
 }
 globalThis.MutationObserver = class { observe() {} disconnect() {} }
 globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0)

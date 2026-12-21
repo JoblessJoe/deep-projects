@@ -198,7 +198,20 @@ const CSS = `
 .dshpx-up-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
 .dshpx-up-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
 .dshpx-up-pct { flex: none; width: 150px; text-align: right; font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
-.dshpx-up-err .dshpx-up-pct { color: var(--dsw-alias-label-danger, #d33); }
+.dshpx-dock { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font-size: 13px; }
+.dshpx-dock-chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--dshpx-line); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
+  box-shadow: 0 4px 18px rgba(0,0,0,.18); font: inherit; font-variant-numeric: tabular-nums; }
+.dshpx-dock-chip:hover { background: var(--dshpx-hover); }
+.dshpx-dock-bad { color: var(--dsw-alias-state-error-primary, #d33); }
+.dshpx-dock-mini { width: 54px; height: 5px; border-radius: 3px; background: var(--dshpx-fill); overflow: hidden; }
+.dshpx-dock-mini > i { display: block; height: 100%; background: currentColor; transition: width 200ms linear; }
+.dshpx-dock-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--dshpx-line); border-top-color: currentColor; animation: dshpx-spin 0.8s linear infinite; }
+@keyframes dshpx-spin { to { transform: rotate(360deg); } }
+.dshpx-dock-pop { width: 380px; max-width: calc(100vw - 36px); max-height: 60vh; overflow: auto; padding: 12px 14px; border-radius: 14px;
+  border: 1px solid var(--dshpx-line); background: var(--dsw-alias-bg-base); box-shadow: 0 8px 30px rgba(0,0,0,.25); }
+.dshpx-dock-proj { font-weight: 600; margin-bottom: 4px; color: var(--dsw-alias-label-primary); }
+.dshpx-up-err .dshpx-up-pct { color: var(--dsw-alias-state-error-primary, #d33); }
 .dshpx-bar { flex: none; width: 120px; height: 6px; border-radius: 3px; background: var(--dshpx-fill); overflow: hidden; }
 .dshpx-bar > i { display: block; height: 100%; background: var(--dsw-alias-label-primary); transition: width 200ms linear; }
 .dshpx-bar-all { width: auto; flex: 1; height: 12px; border-radius: 6px; }
@@ -1862,52 +1875,342 @@ function InstructionsEditor({
 }
 
 // ---------------------------------------------------------------------------
-// Chunked, resumable upload. A proxy can cap one request (Cloudflare ~100 MB)
-// and fetch can't report upload progress, so: XHR, 32 MB pieces, per-piece
-// retry with backoff, and the server's 409 tells us where to resume.
+// Uploads. Module-level store, so they keep running when the project view is
+// closed or switched. Files go up as 8 MB pieces, several at once (adaptive:
+// +1 after a clean streak, halved on a failure), each piece retried with
+// backoff, a stalled piece aborted by a watchdog, and the server remembers
+// which pieces landed so a retry or re-drop resumes instead of restarting.
 // ---------------------------------------------------------------------------
-const UP_CHUNK = 32 * 1024 * 1024
+const UP_CHUNK = 8 * 1024 * 1024
+const UP_START = 3
+const UP_MAX = 8
 const UP_TRIES = 6
+const UP_STALL = 45_000 // no upload progress for this long = abort + retry the piece
+const UP_AFTER = 10 * 60_000 // server-side work after the last byte (zip unpack)
 
-function xhrSend(url: string, body: Blob, onProgress: (n: number) => void): Promise<{ status: number; json: any }> {
+type UpJob = { path: string; size: number; sent: number; state: 'wait' | 'up' | 'done' | 'err'; err?: string; file: File }
+type UpBatch = {
+  slug: string; jobs: UpJob[]; more: UpJob[]; t0: number
+  running: boolean; cancel: boolean; live: Set<XMLHttpRequest>
+}
+const upBatches = new Map<string, UpBatch>()
+const upRefresh = new Map<string, () => void>() // slug -> reload that project's file list
+const upListeners = new Set<() => void>()
+let upVersion = 0
+let upTimer: ReturnType<typeof setTimeout> | null = null
+const upEmit = (): void => { upVersion++; upListeners.forEach(f => f()) }
+const upTouch = (): void => { // throttled: progress events fire many times a second
+  if (upTimer) return
+  upTimer = setTimeout(() => { upTimer = null; upEmit() }, 150)
+}
+const upSubscribe = (f: () => void): (() => void) => { upListeners.add(f); return () => { upListeners.delete(f) } }
+function useUploads(): UpBatch[] {
+  useSyncExternalStore(upSubscribe, () => upVersion, () => upVersion)
+  return Array.from(upBatches.values())
+}
+
+function xhrSend(
+  url: string, body: Blob | null, onProgress: (n: number) => void, live: Set<XMLHttpRequest>,
+): Promise<{ status: number; json: any }> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest()
+    let timer: ReturnType<typeof setTimeout>
+    const arm = (ms: number): void => { clearTimeout(timer); timer = setTimeout(() => x.abort(), ms) }
+    const end = (): void => { clearTimeout(timer); live.delete(x) }
+    live.add(x)
     x.open('POST', url)
-    x.upload.onprogress = (e) => onProgress(e.loaded)
-    x.onerror = () => reject(new Error('network error'))
-    x.ontimeout = () => reject(new Error('timeout'))
+    x.upload.onprogress = (e) => { arm(UP_STALL); onProgress(e.loaded) }
+    x.upload.onload = () => arm(UP_AFTER)
+    x.onerror = () => { end(); reject(new Error('network error')) }
+    x.onabort = () => { end(); reject(new Error('stalled or cancelled')) }
     x.onload = () => {
+      end()
       let json: any = null
       try { json = JSON.parse(x.responseText) } catch { /* proxy error page */ }
       resolve({ status: x.status, json })
     }
+    arm(UP_STALL)
     x.send(body)
   })
 }
 
-async function uploadChunked(
-  slug: string, file: File, path: string, onBytes: (sent: number) => void,
-): Promise<void> {
-  let offset = 0
-  let fails = 0
-  while (offset < file.size) {
-    const end = Math.min(offset + UP_CHUNK, file.size)
-    const url = q('knowledge-upload?slug=' + encodeURIComponent(slug) + '&name=' + encodeURIComponent(path) +
-      '&offset=' + offset + '&total=' + file.size)
-    try {
-      const r = await xhrSend(url, file.slice(offset, end), (n) => onBytes(offset + n))
-      if (r.status === 409 && r.json?.code === 'offsetMismatch') { offset = r.json.size; onBytes(offset); continue }
-      if (!r.json?.ok) throw new Error(r.json?.error || 'HTTP ' + r.status)
-      offset = end; fails = 0; onBytes(offset)
-    } catch (e) {
-      if (++fails >= UP_TRIES) throw e
-      await new Promise(res => setTimeout(res, Math.min(1000 * 2 ** fails, 15000)))
-      // resync with the server on the next loop: a wrong offset answers 409 with the real size
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+
+/** One pass over every 'wait' job of the batch. Never throws; failures land on the job. */
+async function runBatch(b: UpBatch): Promise<void> {
+  const jobs = b.jobs
+  const rt: Array<{ done: number; inflight: Map<number, number>; remaining: number; failed: boolean }> = []
+  let target = UP_START
+  let streak = 0
+  let active = 0
+  let exhausted = false
+  let cursor = 0
+  let queue: Array<[number, number]> = []
+
+  const pieces = (j: number): number => Math.ceil(jobs[j].size / UP_CHUNK)
+  const url = (j: number, extra: string): string =>
+    q('knowledge-upload?slug=' + encodeURIComponent(b.slug) + '&name=' + encodeURIComponent(jobs[j].path) +
+      '&total=' + jobs[j].size + '&chunk=' + UP_CHUNK + '&v=' + jobs[j].file.lastModified + extra)
+  const upd = (j: number): void => {
+    const r = rt[j]
+    let s = r.done
+    for (const n of r.inflight.values()) s += n
+    jobs[j].sent = Math.min(s, jobs[j].size)
+    upTouch()
+  }
+  const fail = (j: number, e: unknown): void => {
+    jobs[j].state = 'err'
+    jobs[j].err = (e as Error)?.message || 'failed'
+    if (rt[j]) rt[j].failed = true
+    upEmit()
+  }
+  const done = (j: number): void => {
+    jobs[j].state = 'done'
+    jobs[j].sent = jobs[j].size
+    upEmit()
+    upRefresh.get(b.slug)?.() // show each file as soon as it lands
+  }
+  const onOk = (): void => { if (++streak >= target * 2 && target < UP_MAX) { target++; streak = 0; spawn() } }
+  const onBad = (): void => { target = Math.max(1, target >> 1); streak = 0 }
+
+  /** One request with retries. 4xx (except 408/429) is final; everything else backs off and retries. */
+  const call = async (j: number, extra: string, body: Blob | null, onProg: (n: number) => void = () => {}): Promise<any> => {
+    for (let fails = 0; ; ) {
+      if (b.cancel) throw new Error('cancelled')
+      try {
+        const r = await xhrSend(url(j, extra), body, onProg, b.live)
+        if (r.json?.ok) return r.json
+        const err = Object.assign(new Error(r.json?.error || 'HTTP ' + r.status), {
+          fatal: r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429,
+        })
+        throw err
+      } catch (e) {
+        if ((e as any).fatal || b.cancel || ++fails >= UP_TRIES) throw e
+        onBad()
+        await sleep(Math.min(1000 * 2 ** fails, 15000) * (0.5 + Math.random()))
+      }
     }
+  }
+
+  /** Ask the server what it already has (resume), then list the pieces still to send. */
+  const plan = async (j: number): Promise<number[]> => {
+    const job = jobs[j]
+    job.state = 'up'; job.err = undefined; job.sent = 0; upEmit()
+    const n = pieces(j)
+    let got: number[] = []
+    if (n > 1) {
+      try { got = (await call(j, '&status=1', null)).got ?? [] } catch (e) { fail(j, e); return [] }
+    }
+    const have = new Set(got)
+    let doneBytes = 0
+    for (const i of have) doneBytes += Math.min(UP_CHUNK, job.size - i * UP_CHUNK)
+    rt[j] = { done: doneBytes, inflight: new Map(), remaining: n - have.size, failed: false }
+    upd(j)
+    if (rt[j].remaining === 0) {
+      try { await call(j, '&finish=1', null); done(j) } catch (e) { fail(j, e) }
+      return []
+    }
+    return Array.from({ length: n }, (_, i) => i).filter(i => !have.has(i))
+  }
+
+  const piece = async (j: number, idx: number): Promise<void> => {
+    const r = rt[j]
+    if (r.failed) return
+    const start = idx * UP_CHUNK
+    const end = Math.min(start + UP_CHUNK, jobs[j].size)
+    const single = pieces(j) === 1
+    try {
+      await call(j, '&idx=' + idx + (single ? '&finish=1' : ''), jobs[j].file.slice(start, end), (x) => { r.inflight.set(idx, x); upd(j) })
+      r.inflight.delete(idx); r.done += end - start; upd(j); onOk()
+      if (single) done(j)
+      else if (--r.remaining === 0) { await call(j, '&finish=1', null); done(j) }
+    } catch (e) {
+      r.inflight.delete(idx)
+      fail(j, e)
+    }
+  }
+
+  // Hand out pieces one at a time; moving to the next file asks the server about it (serialised).
+  let chain: Promise<unknown> = Promise.resolve()
+  const take = (): Promise<[number, number] | null> => {
+    const p = chain.then(async (): Promise<[number, number] | null> => {
+      while (!queue.length) {
+        if (b.cancel || cursor >= jobs.length) return null
+        const j = cursor++
+        if (jobs[j].state !== 'wait') continue
+        queue = (await plan(j)).map(i => [j, i] as [number, number])
+      }
+      return queue.shift()!
+    })
+    chain = p.catch(() => null)
+    return p
+  }
+
+  let finishAll: () => void = () => {}
+  const worker = async (): Promise<void> => {
+    try {
+      while (active <= target) {
+        const t = await take()
+        if (!t) { exhausted = true; break }
+        await piece(t[0], t[1])
+      }
+    } finally {
+      active--
+      if (exhausted && active === 0) finishAll()
+      else spawn()
+    }
+  }
+  function spawn(): void { while (!exhausted && active < target) { active++; void worker() } }
+  await new Promise<void>((resolve) => { finishAll = resolve; spawn() })
+}
+
+async function runUploads(b: UpBatch): Promise<void> {
+  b.running = true; upEmit()
+  try {
+    for (;;) {
+      await runBatch(b)
+      if (!b.more.length) break
+      b.jobs.push(...b.more.splice(0))
+    }
+  } finally {
+    if (b.cancel) for (const j of b.jobs) if (j.state === 'wait' || j.state === 'up') { j.state = 'err'; j.err = 'cancelled' }
+    b.cancel = false; b.running = false; upEmit()
+    upRefresh.get(b.slug)?.()
   }
 }
 
-type UpJob = { path: string; size: number; sent: number; state: 'wait' | 'up' | 'done' | 'err'; err?: string; file: File }
+function startUploads(slug: string, items: Array<{ file: File; path: string }>): void {
+  const jobs: UpJob[] = items.filter(i => i.file.size > 0)
+    .map(i => ({ path: i.path, size: i.file.size, sent: 0, state: 'wait' as const, file: i.file }))
+  if (!jobs.length) return
+  const prev = upBatches.get(slug)
+  if (prev?.running) { prev.more.push(...jobs); upEmit(); return } // joins the running batch
+  const b: UpBatch = { slug, jobs, more: [], t0: Date.now(), running: false, cancel: false, live: new Set() }
+  upBatches.set(slug, b)
+  void runUploads(b)
+}
+function retryUploads(slug: string): void {
+  const b = upBatches.get(slug)
+  if (!b || b.running) return
+  for (const j of b.jobs) if (j.state === 'err') { j.state = 'wait'; j.err = undefined }
+  b.t0 = Date.now()
+  void runUploads(b)
+}
+function cancelUploads(slug: string): void {
+  const b = upBatches.get(slug)
+  if (!b?.running) return
+  b.cancel = true
+  b.live.forEach(x => x.abort())
+}
+function clearUploads(slug: string): void {
+  if (!upBatches.get(slug)?.running) { upBatches.delete(slug); upEmit() }
+}
+
+function fmtEta(sec: number): string {
+  if (sec < 60) return Math.ceil(sec) + 's'
+  if (sec < 3600) return Math.ceil(sec / 60) + ' min'
+  return Math.floor(sec / 3600) + ' h ' + Math.ceil((sec % 3600) / 60) + ' min'
+}
+
+function batchStats(b: UpBatch) {
+  const all = [...b.jobs, ...b.more]
+  const size = all.reduce((a, j) => a + j.size, 0)
+  const sent = all.reduce((a, j) => a + (j.state === 'done' ? j.size : j.sent), 0)
+  const secs = Math.max((Date.now() - b.t0) / 1000, 0.001)
+  const speed = sent / secs
+  return {
+    all, size, sent, speed,
+    pct: size ? Math.floor((100 * sent) / size) : 0,
+    files: all.filter(j => j.state === 'done').length,
+    failed: all.filter(j => j.state === 'err').length,
+    eta: speed > 0 && b.running ? fmtEta((size - sent) / speed) : '',
+  }
+}
+
+/** Progress for one batch: overall bar, speed/ETA, per-file rows, cancel/retry/clear. */
+function UploadPanel({ t, b }: { t: T; b: UpBatch }): ReactNode {
+  const s = batchStats(b)
+  const idle = !b.running
+  return (
+    <div className="dshpx-up">
+      <div className="dshpx-up-row">
+        <div className="dshpx-bar dshpx-bar-all"><i style={{ width: s.pct + '%' }} /></div>
+        <b className="dshpx-up-big">{idle ? (s.failed ? '⚠' : '✓') : s.pct + '%'}</b>
+        {b.running && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => cancelUploads(b.slug)}>{t('upload.cancel')}</button>}
+        {idle && s.failed > 0 && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => retryUploads(b.slug)}>{t('retry')}</button>}
+        {idle && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => clearUploads(b.slug)}>×</button>}
+      </div>
+      <div className="dshpx-up-sub">
+        {s.files}/{s.all.length} {t('upload.files')} · {formatBytes(s.sent)} / {formatBytes(s.size)}
+        {b.running && s.speed > 0 && ` · ${formatBytes(s.speed)}/s`}{s.eta && ` · ~${s.eta} ${t('upload.left')}`}{s.failed > 0 && ` · ${s.failed} ${t('upload.failed')}`}
+      </div>
+      {b.running && <div className="dshpx-up-sub">{t('upload.bg')}</div>}
+      {s.all.filter(j => j.state === 'up' || j.state === 'err').slice(0, 10).map(j => (
+        <div key={j.path} className={`dshpx-up-row${j.state === 'err' ? ' dshpx-up-err' : ''}`}>
+          <span className="dshpx-up-name" title={j.path}>{j.path}</span>
+          <div className="dshpx-bar"><i style={{ width: (100 * j.sent / j.size) + '%' }} /></div>
+          <span className="dshpx-up-pct">{j.state === 'err' ? (j.err ?? 'failed') : Math.floor((100 * j.sent) / j.size) + '%'}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Floating chip, visible everywhere while uploads exist; click it for the progress menu. */
+function UploadDock({ t }: { t: T }): ReactNode {
+  const batches = useUploads()
+  const [open, setOpen] = useState(false)
+  const running = batches.filter(b => b.running)
+  useEffect(() => {
+    if (!running.length) return
+    const warn = (e: BeforeUnloadEvent): void => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [running.length])
+  useEffect(() => { // re-render once a second so speed/ETA keep moving between progress events
+    if (!running.length) return
+    const id = setInterval(upEmit, 1000)
+    return () => clearInterval(id)
+  }, [running.length])
+  if (!batches.length) return null
+  const all = batches.map(batchStats)
+  const size = all.reduce((a, s) => a + s.size, 0)
+  const sent = all.reduce((a, s) => a + s.sent, 0)
+  const pct = size ? Math.floor((100 * sent) / size) : 0
+  const failed = all.reduce((a, s) => a + s.failed, 0)
+  const label = running.length
+    ? `${t('upload.dock')} ${pct}%`
+    : failed ? `${failed} ${t('upload.failed')}` : t('upload.dockDone')
+  return (
+    <div className="dshpx-dock">
+      {open && (
+        <div className="dshpx-dock-pop">
+          {batches.map(b => (
+            <div key={b.slug}>
+              <div className="dshpx-dock-proj">{b.slug}</div>
+              <UploadPanel t={t} b={b} />
+            </div>
+          ))}
+        </div>
+      )}
+      <button className={`dshpx-dock-chip${failed && !running.length ? ' dshpx-dock-bad' : ''}`} onClick={() => setOpen(o => !o)}>
+        {running.length > 0 && <span className="dshpx-dock-spin" />}
+        <span>{label}</span>
+        <span className="dshpx-dock-mini"><i style={{ width: pct + '%' }} /></span>
+      </button>
+    </div>
+  )
+}
+
+let dockRoot: ReturnType<typeof createRoot> | null = null
+let dockHost: HTMLElement | null = null
+function mountUploadDock(): () => void {
+  const t = appCtx!.locale.bind('projects') as T
+  dockHost = document.body.appendChild(document.createElement('div'))
+  dockRoot = createRoot(dockHost)
+  dockRoot.render(<UploadDock t={t} />)
+  return () => { dockRoot?.unmount(); dockHost?.remove(); dockRoot = null; dockHost = null }
+}
 
 // ---------------------------------------------------------------------------
 // Knowledge files — drag-or-pick
@@ -1915,51 +2218,16 @@ type UpJob = { path: string; size: number; sent: number; state: 'wait' | 'up' | 
 function KnowledgeFiles({
   t, detail, onChange,
 }: { t: T; detail: ProjectDetail; onChange: () => void }): ReactNode {
-  const [busy, setBusy] = useState(false)
   const [dragOver, setDragOver] = useState(false)
-
   type Item = { file: File; path: string }
-  const [jobs, setJobs] = useState<UpJob[]>([])
-  const [t0, setT0] = useState(0)
-  const patch = (i: number, p: Partial<UpJob>) => setJobs(js => js.map((j, k) => (k === i ? { ...j, ...p } : j)))
-  const run = async (list: UpJob[]) => {
-    setBusy(true)
-    try {
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].state === 'done') continue
-        patch(i, { state: 'up', err: undefined })
-        try {
-          await uploadChunked(detail.slug, list[i].file, list[i].path, (n) => patch(i, { sent: n }))
-          patch(i, { state: 'done', sent: list[i].size })
-        } catch (e) {
-          patch(i, { state: 'err', err: (e as Error).message })
-        }
-        onChange() // show each file as soon as it lands
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-  const send = async (items: Item[]) => {
-    const list: UpJob[] = items.filter(i => i.file.size > 0)
-      .map(i => ({ path: i.path, size: i.file.size, sent: 0, state: 'wait', file: i.file }))
-    if (!list.length) return
-    setJobs(list); setT0(Date.now())
-    await run(list)
-  }
-  const retryFailed = () => {
-    const list = jobs.map(j => (j.state === 'err' ? { ...j, state: 'wait' as const, err: undefined } : j))
-    setJobs(list); setT0(Date.now())
-    void run(list)
-  }
-  const totalSize = jobs.reduce((a, j) => a + j.size, 0)
-  const totalSent = jobs.reduce((a, j) => a + (j.state === 'done' ? j.size : j.sent), 0)
-  const failed = jobs.filter(j => j.state === 'err').length
-  const allDone = jobs.length > 0 && !busy
-  const pct = totalSize ? Math.floor((100 * totalSent) / totalSize) : 0
-  const secs = Math.max((Date.now() - t0) / 1000, 0.001)
-  const speed = totalSent / secs
-  const eta = speed > 0 && busy ? fmtEta((totalSize - totalSent) / speed) : ''
+  const batch = useUploads().find(x => x.slug === detail.slug)
+  const busy = false // uploads run in the background store; picking more just joins the batch
+  // the background uploader reloads this list whenever a file lands
+  useEffect(() => {
+    upRefresh.set(detail.slug, onChange)
+    return () => { if (upRefresh.get(detail.slug) === onChange) upRefresh.delete(detail.slug) }
+  }, [detail.slug, onChange])
+  const send = (items: Item[]): void => startUploads(detail.slug, items)
 
   // picker: files, or a folder (webkitRelativePath keeps the folder structure)
   const upload = (files: FileList | null) =>
@@ -2006,7 +2274,7 @@ function KnowledgeFiles({
       <div className="dshpx-row-head">
         <h2 className="dshpx-h2">{t('section.knowledge')} {detail.knowledge.length > 0 && <span className="dshpx-count">{detail.knowledge.length}</span>}</h2>
         <label className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" style={{ cursor: 'pointer' }}>
-          <AddIcon size={13} /> {busy ? t('loading') : t('knowledge.upload')}
+          <AddIcon size={13} /> {t('knowledge.upload')}
           <input
             type="file" multiple style={{ display: 'none' }}
             disabled={busy}
@@ -2023,29 +2291,7 @@ function KnowledgeFiles({
         </label>
       </div>
       <p className="dshpx-hint">{t('knowledge.hint')}</p>
-      {jobs.length > 0 && (
-        <div className="dshpx-up">
-          <div className="dshpx-up-row">
-            <div className="dshpx-bar dshpx-bar-all"><i style={{ width: pct + '%' }} /></div>
-            <b className="dshpx-up-big">{allDone ? (failed ? '⚠' : '✓') : pct + '%'}</b>
-            {allDone && failed > 0 && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={retryFailed}>{t('retry')}</button>}
-            {allDone && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => setJobs([])}>×</button>}
-          </div>
-          <div className="dshpx-up-sub">
-            {jobs.filter(j => j.state === 'done').length}/{jobs.length} files · {formatBytes(totalSent)} / {formatBytes(totalSize)}
-            {busy && speed > 0 && ` · ${formatBytes(speed)}/s`}{eta && ` · ~${eta} left`}{failed > 0 && ` · ${failed} failed`}
-          </div>
-          {jobs.filter(j => j.state !== 'wait' || jobs.length <= 12).slice(-12).map(j => (
-            <div key={j.path} className={`dshpx-up-row${j.state === 'err' ? ' dshpx-up-err' : ''}`}>
-              <span className="dshpx-up-name" title={j.path}>{j.path}</span>
-              <div className="dshpx-bar"><i style={{ width: (100 * (j.state === 'done' ? j.size : j.sent) / j.size) + '%' }} /></div>
-              <span className="dshpx-up-pct">
-                {j.state === 'done' ? '✓' : j.state === 'err' ? (j.err ?? 'failed') : j.state === 'wait' ? '…' : Math.floor((100 * j.sent) / j.size) + '%'}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
+      {batch && <UploadPanel t={t} b={batch} />}
       {detail.knowledge.length === 0 ? (
         <label className="dshpx-drop">
           <DocIcon size={20} />
@@ -2068,12 +2314,6 @@ function KnowledgeFiles({
       )}
     </section>
   )
-}
-
-function fmtEta(sec: number): string {
-  if (sec < 60) return Math.ceil(sec) + 's'
-  if (sec < 3600) return Math.ceil(sec / 60) + ' min'
-  return Math.floor(sec / 3600) + ' h ' + Math.ceil((sec % 3600) / 60) + ' min'
 }
 
 function formatBytes(n: number): string {
@@ -2289,6 +2529,7 @@ function applyInner(ctx: ClientContext): void {
   // Pinned projects as a collapsible group between the panel rows and the
   // workspace list (see mountSidebarSeat).
   ctx.effect(mountSidebarSeat, 'deep-projects: sidebar projects')
+  ctx.effect(mountUploadDock, 'deep-projects: upload dock')
 
   // The sidebar "Projects" row always lands on the tiles, even when the panel
   // is already open on a project (dsh does nothing on a re-select).
