@@ -11,7 +11,7 @@
   <a href="https://github.com/topics/dsh-plugin"><img src="https://img.shields.io/badge/topic-dsh--plugin-0b6bcb" alt="dsh-plugin topic"></a>
 </p>
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) web GUI plugin that gives every project **its own room**: a goal, custom instructions, knowledge files and a memory your agents keep up to date. Start a chat in the room and the agent already knows the project. You never explain it twice. Think Claude Desktop's Projects, built for dsh and your local models.
+A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) web GUI plugin that gives every project **its own room**: a goal, custom instructions, project files and a memory your agents keep up to date. Start a chat in the room and the agent already knows the project. You never explain it twice. Think Claude Desktop's Projects, built for dsh and your local models.
 
 ```bash
 npx @deepseek-ai/dsh plugin --profile web add deep-projects
@@ -25,7 +25,7 @@ Then restart your dsh web server and reload the tab. **Projects** appears in the
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JoblessJoe/deep-projects/main/.github/assets/project-page.png" alt="A project page: title, a box to start a new chat, the project's recent chats, and rows for goal, instructions, knowledge and memory on the right" width="100%">
+  <img src="https://raw.githubusercontent.com/JoblessJoe/deep-projects/main/.github/assets/project-page.png" alt="A project page: title, a box to start a new chat, the project's recent chats, and rows for goal, instructions, project files and memory on the right" width="100%">
   <br><sub>One page per project: type to start a chat right away, reopen recent chats, edit goal, instructions, knowledge and memory.</sub>
 </p>
 
@@ -41,20 +41,21 @@ Then restart your dsh web server and reload the tab. **Projects** appears in the
 - **Goal**: what the project is for and what done looks like. Every chat sees it.
 - **Memory**: facts, decisions and preferences, one bullet each. You add and edit them; agents add new ones as they learn and fix stale ones. Every chat sees it.
 - **Custom instructions**: the project's `AGENTS.md`, edited in place.
-- **Knowledge files**: drag and drop docs, specs and references for the agent to read.
+- **Project files**: drag and drop docs, folders, zips and big data exports (no size limit). Agents read them from the project folder, analyse them with code, or search them (see below).
 - **Chats**: every chat started from the project runs in its folder and shows up under "Recent" on the project page.
 
 ## Features
 
 - **Projects page** in the style of Claude Desktop: a grid of project tiles with search, sort, and tabs for active and archived projects. Pinned projects come first.
-- **Project page**: type into the box to start a chat in the project right away. Below it, the project's recent chats. On the right, goal, instructions, knowledge and memory, each opening an editor.
+- **Project page**: type into the box to start a chat in the project right away. Below it, the project's recent chats. On the right, goal, instructions, project files and memory, each opening an editor.
 - **Pinned projects in the sidebar**, styled like dsh's own rows. Click to open, or use the arrow to show the project's chats.
 - **"…" menus** that match dsh's: open, new chat, edit, pin, archive, delete. Chat rows get dsh's usual chat menu.
 - **Move to project** on every chat's "…" menu. The chat's current project has a check mark.
 - **Archive**: hide finished projects without deleting anything. Restore any time.
 - **One picker for projects and workspaces** on dsh's new chat screen, in place of its workspace chip. Pinned projects first, then all projects, then workspaces, plus "New project" and "Add workspace…".
 - **Project tab** in the right sidebar of every chat that belongs to a project, plus a folder button in the chat header.
-- **8 agent tools**, so agents can read and maintain projects themselves (see below).
+- **Big, resumable uploads**: files, whole folders or zips (unpacked on arrival). Files go up in 8 MB pieces, several at once, each retried on failure. A broken upload resumes where it stopped. Uploads keep running in the background; a chip at the bottom right shows progress, speed and time left, and opens a menu with per-file bars, cancel and retry.
+- **9 agent tools**, so agents can read and maintain projects themselves (see below).
 - English and Chinese, light and dark theme, works on narrow screens. No runtime dependencies.
 
 ## How it works
@@ -66,7 +67,7 @@ Each project is a plain folder:
   AGENTS.md         custom instructions
   AGENTS.local.md   goal + memory
   README.md         description
-  knowledge/        your files
+  knowledge/        your project files (folders and unpacked zips included)
 ```
 
 dsh already loads `AGENTS.md` and `AGENTS.local.md` from a chat's working folder. Chats started from a project run in that folder, so the goal, memory and instructions reach the model **natively, with no prompt injection**. Everything is plain markdown: read it, edit it by hand, or commit it to git.
@@ -80,14 +81,17 @@ dsh already loads `AGENTS.md` and `AGENTS.local.md` from a chat's working folder
 | --- | --- |
 | `projects_list` | List projects |
 | `projects_create` | Create a project |
-| `projects_read` | Read goal, instructions, memory and the knowledge list |
+| `projects_read` | Read goal, instructions, memory and the project file list |
 | `projects_update` | Change name, description, goal, instructions, pin or archive state |
 | `projects_add_note` | Add one memory |
 | `projects_set_memory` | Rewrite the memory list (fix, merge or remove entries) |
-| `projects_add_knowledge` | Copy a file into the project's knowledge |
+| `projects_search_knowledge` | Keyword search (BM25) over the project's md, txt, html and PDF files; returns the best passages with file names |
+| `projects_add_knowledge` | Copy a file or folder from disk into the project files |
 | `projects_delete` | Delete a project (its chats are kept) |
 
 The memory file tells agents to keep it current, so they record new facts without being asked.
+
+**Using uploaded files:** project files are not pasted into the prompt. Chats in the project run in its folder, so agents read them with their normal file and shell tools (for example python or duckdb on a big export), or find passages with `projects_search_knowledge`. Search is keyword based, covers md, txt, html and PDFs with a text layer (`pdftotext` is needed for PDFs), and skips data files like csv or json. No embeddings, OCR, pptx or docx yet.
 
 ## Install
 
