@@ -118,6 +118,10 @@ import { execFileSync } from 'node:child_process'
   r = await post('&v=2&status=1'); assert.deepEqual(r.body.got, [])                 // other file version: fresh
 }
 
+// 5f. active uploads list (dock reads it)
+r = await call('/api/deep-projects/uploads', '/api/deep-projects/uploads')
+assert.equal(r.body.ok, true); assert.ok(Array.isArray(r.body.uploads))
+
 // 6. star
 r = await call('/api/deep-projects/star', '/api/deep-projects/star?slug=' + slug,
   { method: 'POST', body: JSON.stringify({ starred: true }) })

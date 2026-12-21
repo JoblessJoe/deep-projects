@@ -46,9 +46,12 @@ function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 
+// Active piece uploads, for the dock: lets any tab (or a reloaded page) see an upload it didn't start.
+const activeParts = new Map<string, { slug: string; name: string; got: number; n: number; total: number; chunk: number; at: number }>()
+
 type PartMap = { total: number; chunk: number; v: string; got: number[] }
 
-async function pieceUpload(request: Request, dest: string, q: URLSearchParams): Promise<Response> {
+async function pieceUpload(request: Request, dest: string, q: URLSearchParams, slug: string, name: string): Promise<Response> {
   const bad = (error: string) => json({ ok: false, code: 'badBody', error }, 400)
   const total = Number(q.get('total'))
   const chunk = Number(q.get('chunk'))
@@ -90,6 +93,7 @@ async function pieceUpload(request: Request, dest: string, q: URLSearchParams): 
       const m = await ensure()
       if (!m.got.includes(idx)) m.got.push(idx)
       await writeFile(mapFile, JSON.stringify(m))
+      activeParts.set(part, { slug, name, got: m.got.length, n, total, chunk, at: Date.now() })
     })
   }
 
@@ -105,6 +109,7 @@ async function pieceUpload(request: Request, dest: string, q: URLSearchParams): 
       if (new Set(m.got).size !== n) {
         return json({ ok: false, code: 'incomplete', got: m.got, error: `${m.got.length}/${n} pieces arrived` }, 409)
       }
+      activeParts.delete(part)
       await truncate(part, total)
       await rename(part, dest)
       await rm(mapFile, { force: true })
@@ -321,6 +326,15 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
       },
     },
     {
+      // Piece uploads that received data in the last 90 s (any tab), for the progress chip.
+      path: '/api/deep-projects/uploads', methods: ['GET'],
+      handle: async () => {
+        const now = Date.now()
+        for (const [k, v] of activeParts) if (now - v.at > 90_000) activeParts.delete(k)
+        return json({ ok: true, uploads: [...activeParts.values()] })
+      },
+    },
+    {
       // Raw binary body (no multipart): the browser sends the File bytes
       // directly; the filename travels as a query parameter.
       path: '/api/deep-projects/knowledge-upload', methods: ['POST'],
@@ -338,7 +352,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         const dest = join(destDir, ...parts)
         await mkdir(dirname(dest), { recursive: true })
         if (parse(request).get('chunk') !== null) {
-          try { return await pieceUpload(request, dest, parse(request)) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
+          try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
         }
         if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
         // Chunked mode (?offset=&total=): the client sends big files in pieces

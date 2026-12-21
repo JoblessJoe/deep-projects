@@ -1893,19 +1893,24 @@ type UpBatch = {
   slug: string; jobs: UpJob[]; more: UpJob[]; t0: number
   running: boolean; cancel: boolean; live: Set<XMLHttpRequest>
 }
-const upBatches = new Map<string, UpBatch>()
-const upRefresh = new Map<string, () => void>() // slug -> reload that project's file list
-const upListeners = new Set<() => void>()
-let upVersion = 0
-let upTimer: ReturnType<typeof setTimeout> | null = null
-const upEmit = (): void => { upVersion++; upListeners.forEach(f => f()) }
+// The store lives on globalThis: a plugin hot reload (any rebuild or git pull
+// that touches lib/) re-runs this module, and a module-level Map would be
+// replaced by an empty one while the old uploader keeps running unseen.
+const upStore: {
+  batches: Map<string, UpBatch>; refresh: Map<string, () => void>; listeners: Set<() => void>
+  version: number; timer: ReturnType<typeof setTimeout> | null
+} = ((globalThis as any).__dshpxUploads ??= { batches: new Map(), refresh: new Map(), listeners: new Set(), version: 0, timer: null })
+const upBatches = upStore.batches
+const upRefresh = upStore.refresh // slug -> reload that project's file list
+const upListeners = upStore.listeners
+const upEmit = (): void => { upStore.version++; upListeners.forEach(f => f()) }
 const upTouch = (): void => { // throttled: progress events fire many times a second
-  if (upTimer) return
-  upTimer = setTimeout(() => { upTimer = null; upEmit() }, 150)
+  if (upStore.timer) return
+  upStore.timer = setTimeout(() => { upStore.timer = null; upEmit() }, 150)
 }
 const upSubscribe = (f: () => void): (() => void) => { upListeners.add(f); return () => { upListeners.delete(f) } }
 function useUploads(): UpBatch[] {
-  useSyncExternalStore(upSubscribe, () => upVersion, () => upVersion)
+  useSyncExternalStore(upSubscribe, () => upStore.version, () => upStore.version)
   return Array.from(upBatches.values())
 }
 
@@ -2156,11 +2161,38 @@ function UploadPanel({ t, b }: { t: T; b: UpBatch }): ReactNode {
   )
 }
 
-/** Floating chip, visible everywhere while uploads exist; click it for the progress menu. */
+type RemoteUp = { slug: string; name: string; got: number; n: number; total: number; chunk: number }
+
+/** Floating chip, visible everywhere while uploads exist; click it for the progress menu.
+ *  Also shows uploads this page doesn't own (started before a reload, or in another tab),
+ *  read from the server. */
 function UploadDock({ t }: { t: T }): ReactNode {
   const batches = useUploads()
   const [open, setOpen] = useState(false)
+  const [remote, setRemote] = useState<RemoteUp[]>([])
+  const [speeds, setSpeeds] = useState<Record<string, number>>({})
   const running = batches.filter(b => b.running)
+  useEffect(() => { // poll the server's list of active uploads
+    let stop = false
+    const last = new Map<string, { bytes: number; at: number }>()
+    const tick = async (): Promise<void> => {
+      const r = await getJson('uploads').catch(() => null)
+      if (stop || !r?.ok) return
+      const now = Date.now()
+      const sp: Record<string, number> = {}
+      for (const u of r.uploads as RemoteUp[]) {
+        const key = u.slug + '/' + u.name
+        const bytes = Math.min(u.got * u.chunk, u.total)
+        const prev = last.get(key)
+        if (prev && now > prev.at) sp[key] = Math.max(0, (bytes - prev.bytes) / ((now - prev.at) / 1000))
+        last.set(key, { bytes, at: now })
+      }
+      setRemote(r.uploads); setSpeeds(sp)
+    }
+    void tick()
+    const id = setInterval(() => void tick(), 3000)
+    return () => { stop = true; clearInterval(id) }
+  }, [])
   useEffect(() => {
     if (!running.length) return
     const warn = (e: BeforeUnloadEvent): void => { e.preventDefault(); e.returnValue = '' }
@@ -2172,13 +2204,16 @@ function UploadDock({ t }: { t: T }): ReactNode {
     const id = setInterval(upEmit, 1000)
     return () => clearInterval(id)
   }, [running.length])
-  if (!batches.length) return null
+  // server-side uploads not covered by a batch running in this page
+  const orphans = remote.filter(u => !running.some(b => b.slug === u.slug))
+  if (!batches.length && !orphans.length) return null
   const all = batches.map(batchStats)
-  const size = all.reduce((a, s) => a + s.size, 0)
-  const sent = all.reduce((a, s) => a + s.sent, 0)
+  const size = all.reduce((a, s) => a + s.size, 0) + orphans.reduce((a, u) => a + u.total, 0)
+  const sent = all.reduce((a, s) => a + s.sent, 0) + orphans.reduce((a, u) => a + Math.min(u.got * u.chunk, u.total), 0)
   const pct = size ? Math.floor((100 * sent) / size) : 0
   const failed = all.reduce((a, s) => a + s.failed, 0)
-  const label = running.length
+  const active = running.length > 0 || orphans.length > 0
+  const label = active
     ? `${t('upload.dock')} ${pct}%`
     : failed ? `${failed} ${t('upload.failed')}` : t('upload.dockDone')
   return (
@@ -2191,10 +2226,28 @@ function UploadDock({ t }: { t: T }): ReactNode {
               <UploadPanel t={t} b={b} />
             </div>
           ))}
+          {orphans.map(u => {
+            const key = u.slug + '/' + u.name
+            const done = Math.min(u.got * u.chunk, u.total)
+            const sp = speeds[key] ?? 0
+            return (
+              <div key={key} className="dshpx-up">
+                <div className="dshpx-dock-proj">{u.slug}</div>
+                <div className="dshpx-up-row">
+                  <span className="dshpx-up-name" title={u.name}>{u.name}</span>
+                  <div className="dshpx-bar"><i style={{ width: (100 * done / u.total) + '%' }} /></div>
+                  <span className="dshpx-up-pct">{Math.floor((100 * done) / u.total)}%</span>
+                </div>
+                <div className="dshpx-up-sub">
+                  {formatBytes(done)} / {formatBytes(u.total)}{sp > 0 && ` · ${formatBytes(sp)}/s · ~${fmtEta((u.total - done) / sp)} ${t('upload.left')}`}
+                </div>
+              </div>
+            )
+          })}
         </div>
       )}
-      <button className={`dshpx-dock-chip${failed && !running.length ? ' dshpx-dock-bad' : ''}`} onClick={() => setOpen(o => !o)}>
-        {running.length > 0 && <span className="dshpx-dock-spin" />}
+      <button className={`dshpx-dock-chip${failed && !active ? ' dshpx-dock-bad' : ''}`} onClick={() => setOpen(o => !o)}>
+        {active && <span className="dshpx-dock-spin" />}
         <span>{label}</span>
         <span className="dshpx-dock-mini"><i style={{ width: pct + '%' }} /></span>
       </button>
