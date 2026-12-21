@@ -102,6 +102,22 @@ import { execFileSync } from 'node:child_process'
   assert.equal(await readFile(join(root, slug, 'knowledge', 'big.bin'), 'utf8'), '0123456789')
 }
 
+// 5e. piece upload: out of order, status/resume, incomplete finish refused, stale version resets
+{
+  const enc = (x) => new TextEncoder().encode(x)
+  const u = (extra) => '/api/deep-projects/knowledge-upload?slug=' + slug + '&name=p.bin&total=10&chunk=4' + extra
+  const post = (extra, body) => call('/api/deep-projects/knowledge-upload', u(extra), { method: 'POST', body })
+  r = await post('&v=1&idx=2', enc('89')); assert.equal(r.body.ok, true)           // last piece first
+  r = await post('&v=1&idx=0', enc('0123')); assert.equal(r.body.ok, true)
+  r = await post('&v=1&status=1'); assert.deepEqual(r.body.got.sort(), [0, 2])
+  r = await post('&v=1&finish=1'); assert.equal(r.status, 409)                      // piece 1 missing
+  r = await post('&v=1&idx=1', enc('45')); assert.equal(r.status, 408)             // short piece: retriable
+  r = await post('&v=1&idx=1&finish=1', enc('4567')); assert.equal(r.body.done, true)
+  assert.equal(await readFile(join(root, slug, 'knowledge', 'p.bin'), 'utf8'), '0123456789')
+  r = await post('&v=1&finish=1'); assert.equal(r.body.ok, true)                    // retry after lost response
+  r = await post('&v=2&status=1'); assert.deepEqual(r.body.got, [])                 // other file version: fresh
+}
+
 // 6. star
 r = await call('/api/deep-projects/star', '/api/deep-projects/star?slug=' + slug,
   { method: 'POST', body: JSON.stringify({ starred: true }) })

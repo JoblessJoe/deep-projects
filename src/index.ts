@@ -13,8 +13,11 @@
 // on every read.
 
 import { homedir } from 'node:os'
-import { join, dirname } from 'node:path'
-import { appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
+import { join, dirname, basename } from 'node:path'
+import { appendFileSync, mkdirSync, statSync, renameSync, createWriteStream } from 'node:fs'
+import { open, readFile, writeFile, rename, rm, stat, truncate } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
+import { Readable } from 'node:stream'
 import {
   searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
@@ -26,6 +29,99 @@ import {
 // route layer stays the only consumer of dsh ctx).
 export * from './core.js'
 
+
+// --- piece upload (parallel, out of order, resumable) -----------------------
+// A big file arrives as fixed-size pieces (?idx=) written at idx*chunk into a
+// hidden .parts-<name> file; .parts-<name>.json records which pieces landed
+// (and the file's size/piece size/mtime, so a changed file never mixes with an
+// old attempt). ?status=1 lists received pieces (resume), ?finish=1 verifies
+// all are there, renames into place and unpacks zips.
+// ponytail: in-process lock only; fine for one dsh server per projects root.
+const partLocks = new Map<string, Promise<unknown>>()
+function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (partLocks.get(key) ?? Promise.resolve()).then(fn)
+  const tail = run.then(() => undefined, () => undefined)
+  partLocks.set(key, tail)
+  void tail.then(() => { if (partLocks.get(key) === tail) partLocks.delete(key) })
+  return run
+}
+
+type PartMap = { total: number; chunk: number; v: string; got: number[] }
+
+async function pieceUpload(request: Request, dest: string, q: URLSearchParams): Promise<Response> {
+  const bad = (error: string) => json({ ok: false, code: 'badBody', error }, 400)
+  const total = Number(q.get('total'))
+  const chunk = Number(q.get('chunk'))
+  const v = q.get('v') ?? ''
+  if (!Number.isInteger(total) || total < 1 || !Number.isInteger(chunk) || chunk < 1 || chunk > 256 * 1024 * 1024) {
+    return bad('bad total/chunk')
+  }
+  const n = Math.ceil(total / chunk)
+  const part = join(dirname(dest), `.parts-${basename(dest)}`)
+  const mapFile = part + '.json'
+  // valid map or a fresh one (stale data from a different file is dropped); call inside the lock
+  const ensure = async (): Promise<PartMap> => {
+    try {
+      const m = JSON.parse(await readFile(mapFile, 'utf8')) as PartMap
+      if (m.total === total && m.chunk === chunk && m.v === v && Array.isArray(m.got)) return m
+    } catch { /* none yet */ }
+    await rm(part, { force: true })
+    const m: PartMap = { total, chunk, v, got: [] }
+    await writeFile(mapFile, JSON.stringify(m))
+    return m
+  }
+
+  if (q.get('status') !== null) return json({ ok: true, got: (await withLock(part, ensure)).got })
+
+  const idxRaw = q.get('idx')
+  if (idxRaw !== null) {
+    const idx = Number(idxRaw)
+    if (!Number.isInteger(idx) || idx < 0 || idx >= n) return bad('bad idx')
+    if (!request.body) return bad('empty body')
+    const expected = Math.min(chunk, total - idx * chunk)
+    await withLock(part, async () => { await ensure(); await (await open(part, 'a')).close() })
+    const ws = createWriteStream(part, { flags: 'r+', start: idx * chunk })
+    await pipeline(Readable.fromWeb(request.body as any), ws)
+    // 408 = the client retries the piece
+    if (ws.bytesWritten !== expected) {
+      return json({ ok: false, code: 'shortPiece', error: `piece ${idx}: ${ws.bytesWritten} of ${expected} bytes` }, 408)
+    }
+    await withLock(part, async () => {
+      const m = await ensure()
+      if (!m.got.includes(idx)) m.got.push(idx)
+      await writeFile(mapFile, JSON.stringify(m))
+    })
+  }
+
+  if (q.get('finish') !== null) {
+    const early = await withLock(part, async (): Promise<Response | null> => {
+      if (!(await stat(mapFile).then(() => true, () => false))) {
+        // map gone = already finished (a retry after a lost response)
+        const ok = (await stat(dest).then(s => s.size === total, () => false)) ||
+          (/\.zip$/i.test(dest) && await stat(dest.slice(0, -4)).then(s => s.isDirectory(), () => false))
+        return ok ? json({ ok: true, done: true }) : json({ ok: false, code: 'incomplete', error: 'nothing to finish' }, 409)
+      }
+      const m = await ensure()
+      if (new Set(m.got).size !== n) {
+        return json({ ok: false, code: 'incomplete', got: m.got, error: `${m.got.length}/${n} pieces arrived` }, 409)
+      }
+      await truncate(part, total)
+      await rename(part, dest)
+      await rm(mapFile, { force: true })
+      return null
+    })
+    if (early) return early
+    if (/\.zip$/i.test(dest)) {
+      // unpack next to itself into <name>/ and drop the archive
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      await promisify(execFile)('python3', ['-m', 'zipfile', '-e', dest, dest.slice(0, -4)])
+      await rm(dest, { force: true })
+    }
+    return json({ ok: true, done: true })
+  }
+  return json({ ok: true, done: false })
+}
 
 function projectsRoot(): string {
   return process.env.DSH_PROJECTS_ROOT?.trim() || join(homedir(), 'deep-projects')
@@ -237,14 +333,14 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         if (!name || name.includes('\\') || parts.some(x => !x || x.startsWith('.'))) {
           return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
         }
-        if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
-        const { createWriteStream } = await import('node:fs')
-        const { mkdir, rename, rm, stat } = await import('node:fs/promises')
-        const { pipeline } = await import('node:stream/promises')
-        const { Readable } = await import('node:stream')
+        const { mkdir } = await import('node:fs/promises')
         const destDir = join(root, parse(request).get('slug')!, 'knowledge')
         const dest = join(destDir, ...parts)
         await mkdir(dirname(dest), { recursive: true })
+        if (parse(request).get('chunk') !== null) {
+          try { return await pieceUpload(request, dest, parse(request)) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
+        }
+        if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
         // Chunked mode (?offset=&total=): the client sends big files in pieces
         // (proxies like Cloudflare cap one request at ~100 MB) into a hidden
         // .part file; a piece at the wrong offset gets 409 + the real size so
