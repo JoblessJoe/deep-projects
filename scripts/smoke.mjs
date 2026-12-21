@@ -63,6 +63,45 @@ assert.equal(r.body.project.knowledge.length, 1)
 assert.equal(r.body.project.knowledge[0].name, 'spec.txt')
 assert.equal(r.body.project.knowledge[0].size, bytes.byteLength)
 
+// 5b. folder upload (relative path) + traversal rejected
+r = await call('/api/deep-projects/knowledge-upload',
+  '/api/deep-projects/knowledge-upload?slug=' + slug + '&name=' + encodeURIComponent('lectures/w1/a.md'),
+  { method: 'POST', body: bytes })
+assert.equal(r.body.ok, true)
+r = await call('/api/deep-projects/knowledge-upload',
+  '/api/deep-projects/knowledge-upload?slug=' + slug + '&name=' + encodeURIComponent('../evil.md'),
+  { method: 'POST', body: bytes })
+assert.equal(r.body.ok, false)
+r = await call('/api/deep-projects/detail', '/api/deep-projects/detail?slug=' + slug)
+const dirEnt = r.body.project.knowledge.find(k => k.name === 'lectures')
+assert.ok(dirEnt && dirEnt.dir && dirEnt.size === bytes.byteLength)
+
+// 5c. zip upload is unpacked and the archive removed
+import { execFileSync } from 'node:child_process'
+{
+  const zdir = await (await import('node:fs/promises')).mkdtemp(join((await import('node:os')).tmpdir(), 'zsrc-')); await (await import('node:fs/promises')).mkdir(join(zdir, 'pkg'), { recursive: true })
+  await (await import('node:fs/promises')).writeFile(join(zdir, 'pkg', 'z.md'), 'zipped')
+  execFileSync('python3', ['-m', 'zipfile', '-c', join(zdir, 't.zip'), join(zdir, 'pkg')])
+  const zb = await readFile(join(zdir, 't.zip'))
+  r = await call('/api/deep-projects/knowledge-upload',
+    '/api/deep-projects/knowledge-upload?slug=' + slug + '&name=t.zip', { method: 'POST', body: zb })
+  assert.equal(r.body.ok, true)
+  r = await call('/api/deep-projects/detail', '/api/deep-projects/detail?slug=' + slug)
+  const k = r.body.project.knowledge
+  assert.ok(k.some(e => e.name === 't' && e.dir) && !k.some(e => e.name === 't.zip'))
+}
+
+// 5d. chunked upload: pieces append, wrong offset -> 409 + real size, last piece finalizes
+{
+  const base = '/api/deep-projects/knowledge-upload?slug=' + slug + '&name=big.bin&total=10'
+  const piece = (off, str) => call('/api/deep-projects/knowledge-upload', base + '&offset=' + off,
+    { method: 'POST', body: new TextEncoder().encode(str) })
+  r = await piece(0, '01234'); assert.equal(r.body.ok, true); assert.equal(r.body.done, false)
+  r = await piece(9, 'zzz'); assert.equal(r.status, 409); assert.equal(r.body.size, 5)
+  r = await piece(5, '56789'); assert.equal(r.body.done, true)
+  assert.equal(await readFile(join(root, slug, 'knowledge', 'big.bin'), 'utf8'), '0123456789')
+}
+
 // 6. star
 r = await call('/api/deep-projects/star', '/api/deep-projects/star?slug=' + slug,
   { method: 'POST', body: JSON.stringify({ starred: true }) })

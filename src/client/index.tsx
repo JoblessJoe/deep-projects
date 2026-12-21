@@ -194,6 +194,17 @@ const CSS = `
 .dshpx-file > svg { flex: none; color: var(--dsw-alias-label-caption); }
 .dshpx-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
 .dshpx-file-size { flex: none; font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
+.dshpx-up { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+.dshpx-up-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.dshpx-up-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
+.dshpx-up-pct { flex: none; width: 150px; text-align: right; font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
+.dshpx-up-err .dshpx-up-pct { color: var(--dsw-alias-label-danger, #d33); }
+.dshpx-bar { flex: none; width: 120px; height: 6px; border-radius: 3px; background: var(--dshpx-fill); overflow: hidden; }
+.dshpx-bar > i { display: block; height: 100%; background: var(--dsw-alias-label-primary); transition: width 200ms linear; }
+.dshpx-bar-all { width: auto; flex: 1; height: 12px; border-radius: 6px; }
+.dshpx-bar-all > i { border-radius: 6px; background: linear-gradient(90deg, var(--dsw-alias-label-primary), var(--dsw-alias-label-caption)); }
+.dshpx-up-big { flex: none; min-width: 44px; text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; }
+.dshpx-up-sub { font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
 .dshpx-drop {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: 22px 16px; border: 1.5px dashed var(--dshpx-line); border-radius: 12px;
@@ -448,7 +459,7 @@ function useSelection(): string | null {
 // ---------------------------------------------------------------------------
 // Data shapes (mirror the host routes' JSON)
 // ---------------------------------------------------------------------------
-interface KnowledgeFile { name: string; size: number; mtime: number }
+interface KnowledgeFile { name: string; size: number; mtime: number; dir?: boolean }
 interface ProjectRow {
   slug: string
   name: string
@@ -1851,6 +1862,54 @@ function InstructionsEditor({
 }
 
 // ---------------------------------------------------------------------------
+// Chunked, resumable upload. A proxy can cap one request (Cloudflare ~100 MB)
+// and fetch can't report upload progress, so: XHR, 32 MB pieces, per-piece
+// retry with backoff, and the server's 409 tells us where to resume.
+// ---------------------------------------------------------------------------
+const UP_CHUNK = 32 * 1024 * 1024
+const UP_TRIES = 6
+
+function xhrSend(url: string, body: Blob, onProgress: (n: number) => void): Promise<{ status: number; json: any }> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest()
+    x.open('POST', url)
+    x.upload.onprogress = (e) => onProgress(e.loaded)
+    x.onerror = () => reject(new Error('network error'))
+    x.ontimeout = () => reject(new Error('timeout'))
+    x.onload = () => {
+      let json: any = null
+      try { json = JSON.parse(x.responseText) } catch { /* proxy error page */ }
+      resolve({ status: x.status, json })
+    }
+    x.send(body)
+  })
+}
+
+async function uploadChunked(
+  slug: string, file: File, path: string, onBytes: (sent: number) => void,
+): Promise<void> {
+  let offset = 0
+  let fails = 0
+  while (offset < file.size) {
+    const end = Math.min(offset + UP_CHUNK, file.size)
+    const url = q('knowledge-upload?slug=' + encodeURIComponent(slug) + '&name=' + encodeURIComponent(path) +
+      '&offset=' + offset + '&total=' + file.size)
+    try {
+      const r = await xhrSend(url, file.slice(offset, end), (n) => onBytes(offset + n))
+      if (r.status === 409 && r.json?.code === 'offsetMismatch') { offset = r.json.size; onBytes(offset); continue }
+      if (!r.json?.ok) throw new Error(r.json?.error || 'HTTP ' + r.status)
+      offset = end; fails = 0; onBytes(offset)
+    } catch (e) {
+      if (++fails >= UP_TRIES) throw e
+      await new Promise(res => setTimeout(res, Math.min(1000 * 2 ** fails, 15000)))
+      // resync with the server on the next loop: a wrong offset answers 409 with the real size
+    }
+  }
+}
+
+type UpJob = { path: string; size: number; sent: number; state: 'wait' | 'up' | 'done' | 'err'; err?: string; file: File }
+
+// ---------------------------------------------------------------------------
 // Knowledge files — drag-or-pick
 // ---------------------------------------------------------------------------
 function KnowledgeFiles({
@@ -1859,27 +1918,77 @@ function KnowledgeFiles({
   const [busy, setBusy] = useState(false)
   const [dragOver, setDragOver] = useState(false)
 
-  const upload = async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return
+  type Item = { file: File; path: string }
+  const [jobs, setJobs] = useState<UpJob[]>([])
+  const [t0, setT0] = useState(0)
+  const patch = (i: number, p: Partial<UpJob>) => setJobs(js => js.map((j, k) => (k === i ? { ...j, ...p } : j)))
+  const run = async (list: UpJob[]) => {
     setBusy(true)
     try {
-      for (const f of Array.from(files)) {
-        await postRaw(
-          'knowledge-upload?slug=' + encodeURIComponent(detail.slug) +
-            '&name=' + encodeURIComponent(f.name),
-          f,
-        ).catch(() => {})
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].state === 'done') continue
+        patch(i, { state: 'up', err: undefined })
+        try {
+          await uploadChunked(detail.slug, list[i].file, list[i].path, (n) => patch(i, { sent: n }))
+          patch(i, { state: 'done', sent: list[i].size })
+        } catch (e) {
+          patch(i, { state: 'err', err: (e as Error).message })
+        }
+        onChange() // show each file as soon as it lands
       }
     } finally {
       setBusy(false)
-      onChange()
     }
   }
+  const send = async (items: Item[]) => {
+    const list: UpJob[] = items.filter(i => i.file.size > 0)
+      .map(i => ({ path: i.path, size: i.file.size, sent: 0, state: 'wait', file: i.file }))
+    if (!list.length) return
+    setJobs(list); setT0(Date.now())
+    await run(list)
+  }
+  const retryFailed = () => {
+    const list = jobs.map(j => (j.state === 'err' ? { ...j, state: 'wait' as const, err: undefined } : j))
+    setJobs(list); setT0(Date.now())
+    void run(list)
+  }
+  const totalSize = jobs.reduce((a, j) => a + j.size, 0)
+  const totalSent = jobs.reduce((a, j) => a + (j.state === 'done' ? j.size : j.sent), 0)
+  const failed = jobs.filter(j => j.state === 'err').length
+  const allDone = jobs.length > 0 && !busy
+  const pct = totalSize ? Math.floor((100 * totalSent) / totalSize) : 0
+  const secs = Math.max((Date.now() - t0) / 1000, 0.001)
+  const speed = totalSent / secs
+  const eta = speed > 0 && busy ? fmtEta((totalSize - totalSent) / speed) : ''
 
-  const onDrop = (e: DragEvent) => {
+  // picker: files, or a folder (webkitRelativePath keeps the folder structure)
+  const upload = (files: FileList | null) =>
+    send(Array.from(files ?? []).map(f => ({ file: f, path: (f as any).webkitRelativePath || f.name })))
+
+  // drop: walk dropped folders via the entries API
+  const walkEntry = async (entry: any, prefix: string, out: Item[]): Promise<void> => {
+    if (entry.isFile) {
+      const file: File = await new Promise((res, rej) => entry.file(res, rej))
+      out.push({ file, path: prefix + entry.name })
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader()
+      for (;;) { // readEntries returns batches until empty
+        const batch: any[] = await new Promise((res, rej) => reader.readEntries(res, rej))
+        if (!batch.length) break
+        for (const c of batch) await walkEntry(c, prefix + entry.name + '/', out)
+      }
+    }
+  }
+  const onDrop = async (e: DragEvent) => {
     e.preventDefault()
     setDragOver(false)
-    void upload(e.dataTransfer?.files ?? null)
+    const dt = e.dataTransfer
+    if (!dt) return
+    const entries = Array.from(dt.items ?? []).map(i => (i as any).webkitGetAsEntry?.()).filter(Boolean)
+    const items: Item[] = []
+    if (entries.length) for (const en of entries) await walkEntry(en, '', items)
+    else for (const f of Array.from(dt.files)) items.push({ file: f, path: f.name })
+    void send(items)
   }
 
   const remove = async (name: string) => {
@@ -1892,7 +2001,7 @@ function KnowledgeFiles({
       className={`dshpx-card${dragOver ? ' dshpx-card-drag' : ''}`}
       onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
       onDragLeave={() => setDragOver(false)}
-      onDrop={onDrop}
+      onDrop={(e) => void onDrop(e)}
     >
       <div className="dshpx-row-head">
         <h2 className="dshpx-h2">{t('section.knowledge')} {detail.knowledge.length > 0 && <span className="dshpx-count">{detail.knowledge.length}</span>}</h2>
@@ -1904,8 +2013,39 @@ function KnowledgeFiles({
             onChange={(e) => { void upload(e.target.files); e.target.value = '' }}
           />
         </label>
+        <label className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" style={{ cursor: 'pointer' }}>
+          <AddIcon size={13} /> {t('knowledge.uploadFolder')}
+          <input
+            type="file" multiple style={{ display: 'none' }} disabled={busy}
+            {...({ webkitdirectory: '' } as any)}
+            onChange={(e) => { void upload(e.target.files); e.target.value = '' }}
+          />
+        </label>
       </div>
       <p className="dshpx-hint">{t('knowledge.hint')}</p>
+      {jobs.length > 0 && (
+        <div className="dshpx-up">
+          <div className="dshpx-up-row">
+            <div className="dshpx-bar dshpx-bar-all"><i style={{ width: pct + '%' }} /></div>
+            <b className="dshpx-up-big">{allDone ? (failed ? '⚠' : '✓') : pct + '%'}</b>
+            {allDone && failed > 0 && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={retryFailed}>{t('retry')}</button>}
+            {allDone && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => setJobs([])}>×</button>}
+          </div>
+          <div className="dshpx-up-sub">
+            {jobs.filter(j => j.state === 'done').length}/{jobs.length} files · {formatBytes(totalSent)} / {formatBytes(totalSize)}
+            {busy && speed > 0 && ` · ${formatBytes(speed)}/s`}{eta && ` · ~${eta} left`}{failed > 0 && ` · ${failed} failed`}
+          </div>
+          {jobs.filter(j => j.state !== 'wait' || jobs.length <= 12).slice(-12).map(j => (
+            <div key={j.path} className={`dshpx-up-row${j.state === 'err' ? ' dshpx-up-err' : ''}`}>
+              <span className="dshpx-up-name" title={j.path}>{j.path}</span>
+              <div className="dshpx-bar"><i style={{ width: (100 * (j.state === 'done' ? j.size : j.sent) / j.size) + '%' }} /></div>
+              <span className="dshpx-up-pct">
+                {j.state === 'done' ? '✓' : j.state === 'err' ? (j.err ?? 'failed') : j.state === 'wait' ? '…' : Math.floor((100 * j.sent) / j.size) + '%'}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
       {detail.knowledge.length === 0 ? (
         <label className="dshpx-drop">
           <DocIcon size={20} />
@@ -1917,7 +2057,7 @@ function KnowledgeFiles({
           {detail.knowledge.map((f) => (
             <li key={f.name} className="dshpx-file">
               <DocIcon size={15} />
-              <span className="dshpx-file-name" title={f.name}>{f.name}</span>
+              <span className="dshpx-file-name" title={f.name}>{f.dir ? f.name + '/' : f.name}</span>
               <span className="dshpx-file-size">{formatBytes(f.size)}</span>
               <button className="dshpx-icon-btn dshpx-icon-btn-danger" title={t('knowledge.delete')} onClick={() => void remove(f.name)}>
                 <TrashIcon size={13} />
@@ -1930,10 +2070,17 @@ function KnowledgeFiles({
   )
 }
 
+function fmtEta(sec: number): string {
+  if (sec < 60) return Math.ceil(sec) + 's'
+  if (sec < 3600) return Math.ceil(sec / 60) + ' min'
+  return Math.floor(sec / 3600) + ' h ' + Math.ceil((sec % 3600) / 60) + ' min'
+}
+
 function formatBytes(n: number): string {
   if (n < 1024) return n + ' B'
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
-  return (n / 1024 / 1024).toFixed(1) + ' MB'
+  if (n < 1024 ** 3) return (n / 1024 / 1024).toFixed(1) + ' MB'
+  return (n / 1024 ** 3).toFixed(2) + ' GB'
 }
 
 // ---------------------------------------------------------------------------

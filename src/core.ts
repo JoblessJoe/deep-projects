@@ -33,7 +33,7 @@ export type ProjectsState = {
   assignments: ChatAssignment[]
 }
 
-export type KnowledgeFile = { name: string; size: number; mtime: number }
+export type KnowledgeFile = { name: string; size: number; mtime: number; dir?: boolean }
 
 export type ProjectDetail = ProjectRecord & {
   instructions: string
@@ -310,11 +310,29 @@ export async function getProject(root: string, slug: string): Promise<ProjectDet
     const files = (await readdir(join(root, slug, KNOWLEDGE_DIR))).filter(f => !f.startsWith('.'))
     knowledge = (await Promise.all(files.map(async f => {
       const st = await stat(join(root, slug, KNOWLEDGE_DIR, f))
+      if (st.isDirectory()) return { name: f, size: await treeSize(join(root, slug, KNOWLEDGE_DIR, f)), mtime: st.mtimeMs, dir: true }
       if (!st.isFile()) return null
       return { name: f, size: st.size, mtime: st.mtimeMs }
     }))).filter(Boolean) as KnowledgeFile[]
   } catch { /* no knowledge dir yet */ }
   return { ...rec, instructions, knowledge, goal: await readGoal(root, slug) }
+}
+
+/** Recursive file list (relative paths, '/'-separated) and total size of a folder. */
+async function walk(dir: string, rel = ''): Promise<string[]> {
+  const out: string[] = []
+  for (const e of await readdir(join(dir, rel), { withFileTypes: true })) {
+    if (e.name.startsWith('.')) continue
+    const r = rel ? `${rel}/${e.name}` : e.name
+    if (e.isDirectory()) out.push(...await walk(dir, r))
+    else if (e.isFile()) out.push(r)
+  }
+  return out
+}
+async function treeSize(dir: string): Promise<number> {
+  let n = 0
+  for (const f of await walk(dir)) n += (await stat(join(dir, f))).size
+  return n
 }
 
 export type CreateResult = { slug: string; name: string; description: string; createdAt: string }
@@ -461,7 +479,7 @@ async function extractText(root: string, slug: string, name: string): Promise<st
   const st = await stat(src)
   if (!st.isFile() || st.size > SEARCH_MAX_BYTES) return null
   if (ext !== '.pdf') return readFile(src, 'utf8')
-  const cache = join(root, slug, '.index', `${name}.${st.size}.${Math.floor(st.mtimeMs)}.txt`)
+  const cache = join(root, slug, '.index', `${name.replaceAll('/', '__')}.${st.size}.${Math.floor(st.mtimeMs)}.txt`)
   try { return await readFile(cache, 'utf8') } catch { /* miss */ }
   const { execFile } = await import('node:child_process')
   const text = await new Promise<string>((res, rej) =>
@@ -482,7 +500,7 @@ export async function searchKnowledge(
   const q = [...new Set(tokens(query))]
   if (!q.length) throw new Error('empty query')
   let files: string[] = []
-  try { files = await readdir(join(root, slug, KNOWLEDGE_DIR)) } catch { /* none */ }
+  try { files = await walk(join(root, slug, KNOWLEDGE_DIR)) } catch { /* none */ }
   const chunks: { file: string; chunk: number; text: string; tf: Map<string, number>; len: number }[] = []
   const skipped: string[] = []
   for (const f of files) {
