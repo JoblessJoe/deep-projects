@@ -231,28 +231,58 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
       handle: async (request) => {
         const bad = guard(request)
         if (bad) return bad
+        // name may be a relative path (folder upload): every segment must be a plain name
         const name = (parse(request).get('name') ?? '').trim()
-        if (!name || name.includes('/') || name.includes('\\') || name.startsWith('.')) {
+        const parts = name.split('/')
+        if (!name || name.includes('\\') || parts.some(x => !x || x.startsWith('.'))) {
           return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
         }
         if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
         const { createWriteStream } = await import('node:fs')
-        const { mkdir, rename, rm } = await import('node:fs/promises')
+        const { mkdir, rename, rm, stat } = await import('node:fs/promises')
         const { pipeline } = await import('node:stream/promises')
         const { Readable } = await import('node:stream')
         const destDir = join(root, parse(request).get('slug')!, 'knowledge')
-        await mkdir(destDir, { recursive: true })
-        // stream to disk (no size cap, no RAM): temp file then rename, so a
-        // dropped connection never leaves a half-written file under the real name
-        const tmp = join(destDir, `.upload-${process.pid}-${Date.now()}`)
+        const dest = join(destDir, ...parts)
+        await mkdir(dirname(dest), { recursive: true })
+        // Chunked mode (?offset=&total=): the client sends big files in pieces
+        // (proxies like Cloudflare cap one request at ~100 MB) into a hidden
+        // .part file; a piece at the wrong offset gets 409 + the real size so
+        // the client can resume. No offset = whole file in one request.
+        const q = parse(request)
+        const chunked = q.get('offset') !== null
+        const offset = Number(q.get('offset') ?? 0)
+        const total = Number(q.get('total') ?? 0)
+        const tmp = chunked
+          ? join(dirname(dest), `.part-${parts[parts.length - 1]}`)
+          : join(dirname(dest), `.upload-${process.pid}-${Date.now()}`)
         try {
-          await pipeline(Readable.fromWeb(request.body as any), createWriteStream(tmp))
-          await rename(tmp, join(destDir, name))
+          if (chunked) {
+            if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(total) || total < 0) {
+              return json({ ok: false, code: 'badBody', error: 'bad offset/total' }, 400)
+            }
+            const have = offset === 0 ? 0 : await stat(tmp).then(st => st.size, () => -1)
+            if (have !== offset) return json({ ok: false, code: 'offsetMismatch', size: Math.max(have, 0), error: 'offset mismatch' }, 409)
+          }
+          await pipeline(Readable.fromWeb(request.body as any), createWriteStream(tmp, { flags: chunked && offset > 0 ? 'a' : 'w' }))
+          if (chunked) {
+            const size = (await stat(tmp)).size
+            if (size < total) return json({ ok: true, name, done: false, size })
+          }
+          await rename(tmp, dest)
+          // zip: unpack next to itself into <name>/ and drop the archive, so agents and search see real files
+          if (/\.zip$/i.test(dest)) {
+            const { execFile } = await import('node:child_process')
+            const { promisify } = await import('node:util')
+            await promisify(execFile)('python3', ['-m', 'zipfile', '-e', dest, dest.slice(0, -4)])
+            await rm(dest, { force: true })
+          }
         } catch (error) {
-          await rm(tmp, { force: true })
+          // chunked: keep the .part so the client can resume; whole-file: drop it
+          if (!chunked) await rm(tmp, { force: true })
           return fail(request, error, 'uploadFailed', 500)
         }
-        return json({ ok: true, name })
+        return json({ ok: true, name, done: true })
       },
     },
     {
