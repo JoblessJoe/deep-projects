@@ -307,7 +307,7 @@ export async function getProject(root: string, slug: string): Promise<ProjectDet
   } catch { /* no AGENTS.md yet */ }
   let knowledge: KnowledgeFile[] = []
   try {
-    const files = await readdir(join(root, slug, KNOWLEDGE_DIR))
+    const files = (await readdir(join(root, slug, KNOWLEDGE_DIR))).filter(f => !f.startsWith('.'))
     knowledge = (await Promise.all(files.map(async f => {
       const st = await stat(join(root, slug, KNOWLEDGE_DIR, f))
       if (!st.isFile()) return null
@@ -438,4 +438,78 @@ export async function deleteKnowledge(
     throw new Error('invalid file name')
   }
   await rm(join(root, slug, KNOWLEDGE_DIR, name), { recursive: true, force: true })
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge search (RAG-lite): BM25 over chunks of the project's documents.
+// No embeddings/deps: extraction is text files as-is, PDFs via `pdftotext`
+// (cached in <slug>/.index/ by mtime+size). Big data exports (csv/json/...)
+// are NOT searched — agents analyse those with code.
+// ponytail: keyword ranking, rescored per query; add an Ollama embedding
+// index if keyword misses (synonyms) become a real problem.
+// ---------------------------------------------------------------------------
+const DOC_EXT = new Set(['.md', '.txt', '.rst', '.tex', '.html', '.htm', '.org', '.pdf'])
+const SEARCH_MAX_BYTES = 200 * 1024 * 1024
+const CHUNK = 1200
+
+export type SearchHit = { file: string; chunk: number; score: number; text: string }
+
+async function extractText(root: string, slug: string, name: string): Promise<string | null> {
+  const ext = name.slice(name.lastIndexOf('.')).toLowerCase()
+  if (!DOC_EXT.has(ext)) return null
+  const src = join(root, slug, KNOWLEDGE_DIR, name)
+  const st = await stat(src)
+  if (!st.isFile() || st.size > SEARCH_MAX_BYTES) return null
+  if (ext !== '.pdf') return readFile(src, 'utf8')
+  const cache = join(root, slug, '.index', `${name}.${st.size}.${Math.floor(st.mtimeMs)}.txt`)
+  try { return await readFile(cache, 'utf8') } catch { /* miss */ }
+  const { execFile } = await import('node:child_process')
+  const text = await new Promise<string>((res, rej) =>
+    execFile('pdftotext', ['-layout', src, '-'], { maxBuffer: 1 << 30 },
+      (e, out) => (e ? rej(new Error(`pdftotext failed for ${name}: ${e.message}`)) : res(out))))
+  await mkdir(join(root, slug, '.index'), { recursive: true })
+  await writeFile(cache, text)
+  return text
+}
+
+const tokens = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+
+export async function searchKnowledge(
+  root: string, slug: string, query: string, limit = 5,
+): Promise<{ hits: SearchHit[]; skipped: string[] }> {
+  assertSlug(slug)
+  if (!(await listProjects(root)).some(r => r.slug === slug)) throw new Error('no such project')
+  const q = [...new Set(tokens(query))]
+  if (!q.length) throw new Error('empty query')
+  let files: string[] = []
+  try { files = await readdir(join(root, slug, KNOWLEDGE_DIR)) } catch { /* none */ }
+  const chunks: { file: string; chunk: number; text: string; tf: Map<string, number>; len: number }[] = []
+  const skipped: string[] = []
+  for (const f of files) {
+    let text: string | null
+    try { text = await extractText(root, slug, f) } catch (e) { skipped.push(`${f}: ${(e as Error).message}`); continue }
+    if (text === null) { skipped.push(`${f}: not a searchable document (analyse it with code)`); continue }
+    for (let i = 0, n = 0; i < text.length; i += CHUNK, n++) {
+      const t = text.slice(i, i + CHUNK)
+      const tf = new Map<string, number>()
+      const tk = tokens(t)
+      for (const w of tk) tf.set(w, (tf.get(w) ?? 0) + 1)
+      chunks.push({ file: f, chunk: n, text: t, tf, len: tk.length })
+    }
+  }
+  const N = chunks.length || 1
+  const avg = chunks.reduce((a, c) => a + c.len, 0) / N || 1
+  const idf = new Map(q.map(w => {
+    const df = chunks.filter(c => c.tf.has(w)).length
+    return [w, Math.log(1 + (N - df + 0.5) / (df + 0.5))] as const
+  }))
+  const hits = chunks.map(c => {
+    let score = 0
+    for (const w of q) {
+      const f = c.tf.get(w) ?? 0
+      if (f) score += idf.get(w)! * (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * c.len / avg))
+    }
+    return { file: c.file, chunk: c.chunk, score: Math.round(score * 100) / 100, text: c.text }
+  }).filter(h => h.score > 0).sort((a, b) => b.score - a.score).slice(0, limit)
+  return { hits, skipped }
 }

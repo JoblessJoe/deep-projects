@@ -4,7 +4,7 @@
 //   * one projects root (default ~/deep-projects, override with DSH_PROJECTS_ROOT)
 //   * exact-path JSON routes on the shared /api channel (carrier applies
 //     auth + trust before dispatch — no manual checks needed)
-//   * eight agent tools, registered per agent on agent/created
+//   * nine agent tools, registered per agent on agent/created
 //
 // Data model: the disk is truth. <root>/<slug>/ holds AGENTS.md (custom
 // instructions — auto-loaded natively by the agent in that workspace),
@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
 import {
-  listProjects, getProject, createProject, deleteProject,
+  searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
   setChatProject, listChatProjects, pruneChatProjects,
@@ -26,7 +26,6 @@ import {
 // route layer stays the only consumer of dsh ctx).
 export * from './core.js'
 
-const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 // per-file knowledge upload cap
 
 function projectsRoot(): string {
   return process.env.DSH_PROJECTS_ROOT?.trim() || join(homedir(), 'deep-projects')
@@ -236,18 +235,23 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         if (!name || name.includes('/') || name.includes('\\') || name.startsWith('.')) {
           return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
         }
-        const declared = Number(request.headers.get('content-length') ?? '')
-        if (declared > MAX_UPLOAD_BYTES) {
-          return json({ ok: false, code: 'bodyTooLarge', params: { max: MAX_UPLOAD_BYTES }, error: 'file too large' }, 413)
-        }
-        const bytes = new Uint8Array(await request.arrayBuffer())
-        if (bytes.byteLength > MAX_UPLOAD_BYTES) {
-          return json({ ok: false, code: 'bodyTooLarge', params: { max: MAX_UPLOAD_BYTES }, error: 'file too large' }, 413)
-        }
-        const { writeFile, mkdir } = await import('node:fs/promises')
+        if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
+        const { createWriteStream } = await import('node:fs')
+        const { mkdir, rename, rm } = await import('node:fs/promises')
+        const { pipeline } = await import('node:stream/promises')
+        const { Readable } = await import('node:stream')
         const destDir = join(root, parse(request).get('slug')!, 'knowledge')
         await mkdir(destDir, { recursive: true })
-        await writeFile(join(destDir, name), bytes)
+        // stream to disk (no size cap, no RAM): temp file then rename, so a
+        // dropped connection never leaves a half-written file under the real name
+        const tmp = join(destDir, `.upload-${process.pid}-${Date.now()}`)
+        try {
+          await pipeline(Readable.fromWeb(request.body as any), createWriteStream(tmp))
+          await rename(tmp, join(destDir, name))
+        } catch (error) {
+          await rm(tmp, { force: true })
+          return fail(request, error, 'uploadFailed', 500)
+        }
         return json({ ok: true, name })
       },
     },
@@ -485,6 +489,31 @@ export function buildTools(root: string): Array<{
           changed.push('archived')
         }
         return { ok: true, changed }
+      },
+    },
+    {
+      name: 'projects_search_knowledge',
+      description: "Search a project's knowledge documents (md, txt, html, PDF) and return the best matching passages with file names. Use this first for questions about uploaded docs/lecture slides. Large data files (csv, json, xlsx...) are not searched: analyse those with code (python/duckdb) straight from <project>/knowledge/.",
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Project slug.' },
+          query: { type: 'string', description: 'Keywords to look for.' },
+          limit: { type: 'number', description: 'Max passages (default 5).' },
+        },
+        required: ['slug', 'query'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, hits: { type: 'array' }, skipped: { type: 'array' } },
+          required: ['ok', 'hits'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string; query: string; limit?: number }) => {
+        const r = await searchKnowledge(root, args.slug, args.query, args.limit ?? 5)
+        return { ok: true, ...r }
       },
     },
     {

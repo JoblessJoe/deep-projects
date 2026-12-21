@@ -203,4 +203,19 @@ await test('withRootLock serializes overlapping work', async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+await test('searchKnowledge ranks docs, skips data files, ignores bad slug', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'RAG', '')
+  const kd = join(root, slug, 'knowledge')
+  await mkdir(kd, { recursive: true })
+  await writeFile(join(kd, 'a.md'), 'Gradient descent minimises loss. '.repeat(50) + 'Eigenvalues of the Hessian.')
+  await writeFile(join(kd, 'b.txt'), 'Cooking pasta needs salt and water.')
+  await writeFile(join(kd, 'big.csv'), 'x,y\n1,2\n')
+  const r = await mod.searchKnowledge(root, slug, 'hessian eigenvalues')
+  assert.equal(r.hits[0].file, 'a.md')
+  assert.ok(r.skipped.some(s => s.startsWith('big.csv')))
+  await assert.rejects(mod.searchKnowledge(root, '../x', 'q'))
+  await rm(root, { recursive: true, force: true })
+})
+
 console.log(process.exitCode ? 'CORE TESTS: FAILURES' : `ALL ${passed} CORE TESTS PASSED`)
