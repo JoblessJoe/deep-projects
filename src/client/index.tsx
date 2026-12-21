@@ -516,7 +516,7 @@ async function postJson(path: string, body?: unknown): Promise<any> {
   return res.json()
 }
 // Raw binary upload: the File's bytes go straight in the body.
-async function postRaw(path: string, bytes: ArrayBuffer): Promise<any> {
+async function postRaw(path: string, bytes: Blob): Promise<any> {
   const res = await fetch(q(path), { method: 'POST', body: bytes })
   return res.json()
 }
@@ -1864,11 +1864,10 @@ function KnowledgeFiles({
     setBusy(true)
     try {
       for (const f of Array.from(files)) {
-        const bytes = await f.arrayBuffer()
         await postRaw(
           'knowledge-upload?slug=' + encodeURIComponent(detail.slug) +
             '&name=' + encodeURIComponent(f.name),
-          bytes,
+          f,
         ).catch(() => {})
       }
     } finally {
