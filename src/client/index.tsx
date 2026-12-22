@@ -12,7 +12,7 @@
 // design tokens (--dsw-alias-*), so hover/focus states and media queries work.
 // No assets ship with the bundle.
 
-import { useEffect, useMemo, useState, useSyncExternalStore, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useCallback } from 'react'
 import type { ReactNode, CSSProperties, DragEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
@@ -194,29 +194,46 @@ const CSS = `
 .dshpx-file > svg { flex: none; color: var(--dsw-alias-label-caption); }
 .dshpx-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
 .dshpx-file-size { flex: none; font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
-.dshpx-up { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
-.dshpx-up-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.dshpx-up { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px; }
+.dshpx-dock-pop .dshpx-up + .dshpx-up { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--dshpx-line); }
+.dshpx-up-head { display: flex; flex-direction: column; gap: 1px; margin-bottom: 2px; }
+.dshpx-up-head b { font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dshpx-up-head span { font-size: 11px; color: var(--dsw-alias-label-caption); }
+.dshpx-up-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .dshpx-up-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
-.dshpx-up-pct { flex: none; width: 150px; text-align: right; font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
+.dshpx-up-pct { flex: none; width: 56px; text-align: right; font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
 .dshpx-dock { position: fixed; right: 18px; bottom: 18px; z-index: 2147483000; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font-size: 13px; }
 .dshpx-dock-chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; cursor: pointer;
   border: 1px solid var(--dshpx-line); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
   box-shadow: 0 4px 18px rgba(0,0,0,.18); font: inherit; font-variant-numeric: tabular-nums; }
 .dshpx-dock-chip:hover { background: var(--dshpx-hover); }
+.dshpx-dock { transition: opacity 320ms ease, transform 320ms ease; }
+.dshpx-dock-leave { opacity: 0; transform: translateY(8px); pointer-events: none; }
+.dshpx-dock-ok { position: relative; color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, var(--dsw-alias-bg-base));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent);
+  animation: dshpx-pop 420ms cubic-bezier(.2,.9,.3,1.3); }
+.dshpx-dock-ok::after { content: ''; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
+  border: 2px solid var(--dsw-alias-state-success-primary); animation: dshpx-ring 1.1s ease-out 2; }
+@keyframes dshpx-pop { 0% { transform: scale(.88); } 60% { transform: scale(1.07); } 100% { transform: scale(1); } }
+@keyframes dshpx-ring { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(1.25, 1.7); } }
+.dshpx-bar-ok > i { background: var(--dsw-alias-state-success-primary); }
+.dshpx-ok { color: var(--dsw-alias-state-success-primary); display: inline-flex; justify-content: center; }
+@media (prefers-reduced-motion: reduce) { .dshpx-dock-ok, .dshpx-dock-ok::after { animation: none; } }
 .dshpx-dock-bad { color: var(--dsw-alias-state-error-primary, #d33); }
 .dshpx-dock-mini { width: 54px; height: 5px; border-radius: 3px; background: var(--dshpx-fill); overflow: hidden; }
 .dshpx-dock-mini > i { display: block; height: 100%; background: currentColor; transition: width 200ms linear; }
 .dshpx-dock-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--dshpx-line); border-top-color: currentColor; animation: dshpx-spin 0.8s linear infinite; }
 @keyframes dshpx-spin { to { transform: rotate(360deg); } }
-.dshpx-dock-pop { width: 380px; max-width: calc(100vw - 36px); max-height: 60vh; overflow: auto; padding: 12px 14px; border-radius: 14px;
+.dshpx-dock-pop { width: 300px; max-width: calc(100vw - 36px); max-height: 50vh; overflow: auto; padding: 10px 12px; border-radius: 12px;
   border: 1px solid var(--dshpx-line); background: var(--dsw-alias-bg-base); box-shadow: 0 8px 30px rgba(0,0,0,.25); }
 .dshpx-dock-proj { font-weight: 600; margin-bottom: 4px; color: var(--dsw-alias-label-primary); }
-.dshpx-up-err .dshpx-up-pct { color: var(--dsw-alias-state-error-primary, #d33); }
-.dshpx-bar { flex: none; width: 120px; height: 6px; border-radius: 3px; background: var(--dshpx-fill); overflow: hidden; }
+.dshpx-up-err .dshpx-up-pct { width: auto; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-state-error-primary, #d33); }
+.dshpx-bar { flex: none; width: 80px; height: 5px; border-radius: 3px; background: var(--dshpx-fill); overflow: hidden; }
 .dshpx-bar > i { display: block; height: 100%; background: var(--dsw-alias-label-primary); transition: width 200ms linear; }
-.dshpx-bar-all { width: auto; flex: 1; height: 12px; border-radius: 6px; }
-.dshpx-bar-all > i { border-radius: 6px; background: linear-gradient(90deg, var(--dsw-alias-label-primary), var(--dsw-alias-label-caption)); }
-.dshpx-up-big { flex: none; min-width: 44px; text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; }
+.dshpx-bar-all { width: auto; flex: 1; height: 8px; border-radius: 4px; }
+.dshpx-bar-all > i { border-radius: 4px; background: linear-gradient(90deg, var(--dsw-alias-label-primary), var(--dsw-alias-label-caption)); }
+.dshpx-up-big { flex: none; min-width: 36px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
 .dshpx-up-sub { font-size: 11.5px; color: var(--dsw-alias-label-caption); font-variant-numeric: tabular-nums; }
 .dshpx-drop {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
@@ -2133,14 +2150,22 @@ function batchStats(b: UpBatch) {
 }
 
 /** Progress for one batch: overall bar, speed/ETA, per-file rows, cancel/retry/clear. */
-function UploadPanel({ t, b }: { t: T; b: UpBatch }): ReactNode {
+function projectName(slug: string): string { return moveTargets.find(p => p.slug === slug)?.name ?? slug }
+
+function UploadPanel({ t, b, header }: { t: T; b: UpBatch; header?: boolean }): ReactNode {
   const s = batchStats(b)
   const idle = !b.running
   return (
     <div className="dshpx-up">
+      {header && (
+        <div className="dshpx-up-head">
+          <b>{(idle ? t('upload.titleDone') : t('upload.title')).replace('{name}', projectName(b.slug))}</b>
+          <span>{t('upload.where')}{b.running && ` · ${t('upload.bgShort')}`}</span>
+        </div>
+      )}
       <div className="dshpx-up-row">
-        <div className="dshpx-bar dshpx-bar-all"><i style={{ width: s.pct + '%' }} /></div>
-        <b className="dshpx-up-big">{idle ? (s.failed ? '⚠' : '✓') : s.pct + '%'}</b>
+        <div className={`dshpx-bar dshpx-bar-all${idle && !s.failed ? ' dshpx-bar-ok' : ''}`}><i style={{ width: s.pct + '%' }} /></div>
+        <b className={`dshpx-up-big${idle && !s.failed ? ' dshpx-ok' : ''}`}>{idle ? (s.failed ? '⚠' : <CheckIcon size={18} />) : s.pct + '%'}</b>
         {b.running && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => cancelUploads(b.slug)}>{t('upload.cancel')}</button>}
         {idle && s.failed > 0 && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => retryUploads(b.slug)}>{t('retry')}</button>}
         {idle && <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => clearUploads(b.slug)}>×</button>}
@@ -2149,7 +2174,7 @@ function UploadPanel({ t, b }: { t: T; b: UpBatch }): ReactNode {
         {s.files}/{s.all.length} {t('upload.files')} · {formatBytes(s.sent)} / {formatBytes(s.size)}
         {b.running && s.speed > 0 && ` · ${formatBytes(s.speed)}/s`}{s.eta && ` · ~${s.eta} ${t('upload.left')}`}{s.failed > 0 && ` · ${s.failed} ${t('upload.failed')}`}
       </div>
-      {b.running && <div className="dshpx-up-sub">{t('upload.bg')}</div>}
+      {b.running && !header && <div className="dshpx-up-sub">{t('upload.bg')}</div>}
       {s.all.filter(j => j.state === 'up' || j.state === 'err').slice(0, 10).map(j => (
         <div key={j.path} className={`dshpx-up-row${j.state === 'err' ? ' dshpx-up-err' : ''}`}>
           <span className="dshpx-up-name" title={j.path}>{j.path}</span>
@@ -2171,6 +2196,9 @@ function UploadDock({ t }: { t: T }): ReactNode {
   const [open, setOpen] = useState(false)
   const [remote, setRemote] = useState<RemoteUp[]>([])
   const [speeds, setSpeeds] = useState<Record<string, number>>({})
+  const [flash, setFlash] = useState(false) // a server-side upload finished: celebrate once, then go
+  const [leaving, setLeaving] = useState(false)
+  const wasActive = useRef(false)
   const running = batches.filter(b => b.running)
   useEffect(() => { // poll the server's list of active uploads
     let stop = false
@@ -2206,25 +2234,41 @@ function UploadDock({ t }: { t: T }): ReactNode {
   }, [running.length])
   // server-side uploads not covered by a batch running in this page
   const orphans = remote.filter(u => !running.some(b => b.slug === u.slug))
-  if (!batches.length && !orphans.length) return null
+  const active = running.length > 0 || orphans.length > 0
+  const failed = batches.reduce((a, b) => a + batchStats(b).failed, 0)
+  const finished = !active && failed === 0 && (batches.length > 0 || flash)
+
+  // an upload that only the server knew about just ended: show "finished" for a moment
+  useEffect(() => {
+    if (wasActive.current && !active && failed === 0 && batches.length === 0) setFlash(true)
+    wasActive.current = active
+  }, [active, failed, batches.length])
+  // finished + menu closed: fade out after 6 s and drop the finished batches
+  useEffect(() => {
+    if (!finished || open) { setLeaving(false); return }
+    const a = setTimeout(() => setLeaving(true), 6000)
+    const b = setTimeout(() => {
+      for (const x of upBatches.values()) if (!x.running) clearUploads(x.slug)
+      setFlash(false); setLeaving(false)
+    }, 6350)
+    return () => { clearTimeout(a); clearTimeout(b) }
+  }, [finished, open])
+  useEffect(() => { if (!batches.length && !flash && !orphans.length) setOpen(false) }, [batches.length, flash, orphans.length])
+
+  if (!batches.length && !orphans.length && !flash) return null
   const all = batches.map(batchStats)
   const size = all.reduce((a, s) => a + s.size, 0) + orphans.reduce((a, u) => a + u.total, 0)
   const sent = all.reduce((a, s) => a + s.sent, 0) + orphans.reduce((a, u) => a + Math.min(u.got * u.chunk, u.total), 0)
   const pct = size ? Math.floor((100 * sent) / size) : 0
-  const failed = all.reduce((a, s) => a + s.failed, 0)
-  const active = running.length > 0 || orphans.length > 0
   const label = active
     ? `${t('upload.dock')} ${pct}%`
     : failed ? `${failed} ${t('upload.failed')}` : t('upload.dockDone')
   return (
-    <div className="dshpx-dock">
+    <div className={`dshpx-dock${leaving ? ' dshpx-dock-leave' : ''}`}>
       {open && (
         <div className="dshpx-dock-pop">
           {batches.map(b => (
-            <div key={b.slug}>
-              <div className="dshpx-dock-proj">{b.slug}</div>
-              <UploadPanel t={t} b={b} />
-            </div>
+            <UploadPanel key={b.slug} t={t} b={b} header />
           ))}
           {orphans.map(u => {
             const key = u.slug + '/' + u.name
@@ -2232,7 +2276,10 @@ function UploadDock({ t }: { t: T }): ReactNode {
             const sp = speeds[key] ?? 0
             return (
               <div key={key} className="dshpx-up">
-                <div className="dshpx-dock-proj">{u.slug}</div>
+                <div className="dshpx-up-head">
+                  <b>{t('upload.title').replace('{name}', projectName(u.slug))}</b>
+                  <span>{t('upload.where')} · {t('upload.bgShort')}</span>
+                </div>
                 <div className="dshpx-up-row">
                   <span className="dshpx-up-name" title={u.name}>{u.name}</span>
                   <div className="dshpx-bar"><i style={{ width: (100 * done / u.total) + '%' }} /></div>
@@ -2246,10 +2293,11 @@ function UploadDock({ t }: { t: T }): ReactNode {
           })}
         </div>
       )}
-      <button className={`dshpx-dock-chip${failed && !active ? ' dshpx-dock-bad' : ''}`} onClick={() => setOpen(o => !o)}>
+      <button className={`dshpx-dock-chip${failed && !active ? ' dshpx-dock-bad' : ''}${finished ? ' dshpx-dock-ok' : ''}`} onClick={() => setOpen(o => !o)}>
         {active && <span className="dshpx-dock-spin" />}
+        {finished && <CheckIcon size={15} />}
         <span>{label}</span>
-        <span className="dshpx-dock-mini"><i style={{ width: pct + '%' }} /></span>
+        {!finished && <span className="dshpx-dock-mini"><i style={{ width: pct + '%' }} /></span>}
       </button>
     </div>
   )
