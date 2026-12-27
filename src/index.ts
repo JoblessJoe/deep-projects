@@ -132,6 +132,40 @@ function projectsRoot(): string {
   return process.env.DSH_PROJECTS_ROOT?.trim() || join(homedir(), 'deep-projects')
 }
 
+// Per-user scoping (optional): with DSH_PROJECTS_USER_ROOT set, a request carrying the
+// `x-dshpw-user` header (set by the dsh-passwords gateway for sub-users, stripped from
+// client input) works on <userRoot>/<name>/projects instead of the shared root. Agent tools
+// follow the chat: a chat whose working directory lives under <userRoot>/<name>/ uses that
+// user's projects. Names are validated; nothing user-supplied is ever used as a path.
+const USER_NAME_RE = /^(?!\.+$)[A-Za-z0-9_.@-]{1,64}$/
+
+function userRoot(): string {
+  return process.env.DSH_PROJECTS_USER_ROOT?.trim() ?? ''
+}
+
+function userProjectsRoot(name: string): string {
+  return join(userRoot(), name, 'projects')
+}
+
+/** Projects root for one HTTP request. */
+export function rootForRequest(request: Request, base: string): string {
+  const name = request.headers.get('x-dshpw-user')?.trim() ?? ''
+  if (userRoot() === '' || name === '') return base
+  // A sub-user header that is not a valid name must never fall back to the shared root.
+  if (!USER_NAME_RE.test(name)) throw new Error('invalid user')
+  return userProjectsRoot(name)
+}
+
+/** Projects root for an agent, from where its chat lives. */
+export function rootForCwd(cwd: string | undefined, base: string): string {
+  const ur = userRoot()
+  if (ur === '' || !cwd) return base
+  const prefix = ur.replace(/\/+$/, '') + '/'
+  if (!cwd.startsWith(prefix)) return base
+  const name = cwd.slice(prefix.length).split('/')[0] ?? ''
+  return USER_NAME_RE.test(name) ? userProjectsRoot(name) : base
+}
+
 function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
     status,
@@ -480,11 +514,12 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
 }
 
 /** The eight agent-facing tools, bound to a projects root. */
-export function buildTools(root: string): Array<{
+export function buildTools(rootArg: string | (() => string)): Array<{
   name: string; description: string; parameters: Record<string, unknown>
   output: { schema: Record<string, unknown>; render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
   execute: (args: any) => Promise<unknown>
 }> {
+  const R = (): string => (typeof rootArg === 'function' ? rootArg() : rootArg)
   const render = (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }]
   const recordSchema = {
     type: 'object',
@@ -511,7 +546,7 @@ export function buildTools(root: string): Array<{
         },
         render,
       },
-      execute: async () => ({ projects: await listProjects(root) }),
+      execute: async () => ({ projects: await listProjects(R()) }),
     },
     {
       name: 'projects_create',
@@ -537,8 +572,8 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { name: string; description?: string }) => {
-        const project = await createProject(root, args.name, args.description ?? '')
-        return { ok: true, project, path: join(root, project.slug) }
+        const project = await createProject(R(), args.name, args.description ?? '')
+        return { ok: true, project, path: join(R(), project.slug) }
       },
     },
     {
@@ -575,9 +610,9 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { slug: string }) => {
-        const project = await getProject(root, args.slug)
+        const project = await getProject(R(), args.slug)
         if (!project) throw new Error('no such project: ' + args.slug)
-        return { ...project, memory: await readNotes(root, args.slug) }
+        return { ...project, memory: await readNotes(R(), args.slug) }
       },
     },
     {
@@ -607,25 +642,25 @@ export function buildTools(root: string): Array<{
       execute: async (args: { slug: string; name?: string; description?: string; goal?: string; instructions?: string; pinned?: boolean; archived?: boolean }) => {
         const changed: string[] = []
         if (args.name !== undefined || args.description !== undefined) {
-          await renameProject(root, args.slug, { name: args.name, description: args.description })
+          await renameProject(R(), args.slug, { name: args.name, description: args.description })
           if (args.name !== undefined) changed.push('name')
           if (args.description !== undefined) changed.push('description')
         }
         if (args.goal !== undefined) {
-          await setGoal(root, args.slug, args.goal)
+          await setGoal(R(), args.slug, args.goal)
           changed.push('goal')
         }
         if (args.instructions !== undefined) {
           if (args.instructions.length > 200_000) throw new Error('instructions too large')
-          await setInstructions(root, args.slug, args.instructions)
+          await setInstructions(R(), args.slug, args.instructions)
           changed.push('instructions')
         }
         if (args.pinned !== undefined) {
-          await setStarred(root, args.slug, args.pinned)
+          await setStarred(R(), args.slug, args.pinned)
           changed.push('pinned')
         }
         if (args.archived !== undefined) {
-          await setArchived(root, args.slug, args.archived)
+          await setArchived(R(), args.slug, args.archived)
           changed.push('archived')
         }
         return { ok: true, changed }
@@ -652,7 +687,7 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { slug: string; query: string; limit?: number }) => {
-        const r = await searchKnowledge(root, args.slug, args.query, args.limit ?? 5)
+        const r = await searchKnowledge(R(), args.slug, args.query, args.limit ?? 5)
         return { ok: true, ...r }
       },
     },
@@ -676,7 +711,7 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { slug: string; source: string }) => {
-        const name = await importKnowledge(root, args.slug, args.source)
+        const name = await importKnowledge(R(), args.slug, args.source)
         return { ok: true, name }
       },
     },
@@ -700,7 +735,7 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { slug: string; text: string }) => {
-        const notes = await appendNote(root, args.slug, args.text)
+        const notes = await appendNote(R(), args.slug, args.text)
         return { ok: true, notes }
       },
     },
@@ -724,7 +759,7 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { slug: string; text: string }) => {
-        const notes = await setNotes(root, args.slug, args.text)
+        const notes = await setNotes(R(), args.slug, args.text)
         return { ok: true, notes }
       },
     },
@@ -745,7 +780,7 @@ export function buildTools(root: string): Array<{
         render,
       },
       execute: async (args: { slug: string }) => {
-        await deleteProject(root, args.slug)
+        await deleteProject(R(), args.slug)
         return { ok: true }
       },
     },
@@ -769,7 +804,9 @@ export function apply(ctx: any): void {
           requestBody: 'buffered',
           fetch: async (request: Request): Promise<Response> => {
             try {
-              return await route.handle(request)
+              // Routes are bound to one root; rebuild them for the request's (per-user) root.
+              const scoped = buildRoutes(rootForRequest(request, root)).find((r) => r.path === route.path) ?? route
+              return await scoped.handle(request)
             } catch (error) {
               return fail(request, error, 'internalError', 500)
             }
@@ -794,13 +831,19 @@ export function apply(ctx: any): void {
         try { body = await request.json() } catch { /* fall through */ }
         const agent = typeof body.sessionId === 'string' ? ctx.agents?.get(body.sessionId) : undefined
         if (!agent) return json({ ok: false, code: 'notLoaded', error: 'chat is not loaded' }, 409)
+        let reqRoot: string
+        try { reqRoot = rootForRequest(request, root) } catch { return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403) }
+        // A scoped (sub-user) request may only move chats that live in its own projects scope.
+        if (reqRoot !== root && rootForCwd(agent.session.header?.cwd, root) !== reqRoot) {
+          return json({ ok: false, code: 'forbidden', error: 'not your chat' }, 403)
+        }
         let target: string
         if (body.slug) {
           if (!isValidSlug(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
-          target = join(root, body.slug)
+          target = join(reqRoot, body.slug)
         } else {
           const original: string | undefined = agent.session.header?.cwd
-          const inProjects = !original || original === root || original.startsWith(root + '/')
+          const inProjects = !original || original === reqRoot || original.startsWith(reqRoot + '/')
           target = inProjects ? ctx.workingDirectory.defaultDirectory : original
         }
         try {
@@ -809,7 +852,7 @@ export function apply(ctx: any): void {
           // Record the explicit move so the client never has to guess a
           // chat's project from its cwd (a moved/renamed folder must not
           // silently claim or lose chats).
-          await setChatProject(root, body.sessionId, body.slug ?? null).catch(() => { /* bookkeeping only */ })
+          await setChatProject(reqRoot, body.sessionId, body.slug ?? null).catch(() => { /* bookkeeping only */ })
           return json({ ok: true, cwd })
         } catch (error) {
           return fail(request, error, 'busy', 409)
@@ -821,7 +864,7 @@ export function apply(ctx: any): void {
   // Tools are per-agent: register on every agent as it is created.
   if (ctx.on && ctx.agents) {
     ctx.on('agent/created', ({ agent }: { agent: any }) => {
-      for (const tool of buildTools(root)) {
+      for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root))) {
         ctx.effect(
           () => agent.ctx.tools.register(tool),
           `deep-projects.tool.${tool.name}`,
@@ -832,7 +875,7 @@ export function apply(ctx: any): void {
     // session): register for those too, if the roots() list is available.
     try {
       for (const agent of ctx.agents.roots?.() ?? []) {
-        for (const tool of buildTools(root)) {
+        for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root))) {
           ctx.effect(
             () => agent.ctx.tools.register(tool),
             `deep-projects.tool.${tool.name}`,
