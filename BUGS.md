@@ -104,6 +104,37 @@ Tool description and output schema now mention the `archived` flag.
 README Install section documents the auto-created `Chat` project and how to
 remove it.
 
+Review pass 2026-12-28 (per-user scoping, commit 8749a3f; findings doc
+`REVIEW-per-user-scoping-2026-12-28.md`). Fixed items list file:line as found,
+what was wrong, the fix, and status. Never delete entries — mark ✅ FIXED.
+
+### B10. Agent tools fell back to the shared root for scoped-out chats (security) — ✅ FIXED (2026-12-28)
+`src/index.ts` `rootForCwd`: with `DSH_PROJECTS_USER_ROOT` set, a chat whose cwd
+was NOT under the user root (e.g. a sub-user opened a normal chat) resolved to
+the shared `DSH_PROJECTS_ROOT` — its agent tools would then read/write the
+owner's projects. HTTP routes were scoped correctly; only the tool path wasn't.
+Fix: `rootForCwd` now returns `null` for any chat outside the user root (and
+for a missing cwd), and `buildTools`' root resolver throws when it gets null,
+so every scoped-out chat's tools refuse instead of touching shared data.
+Regression tests: `scripts/test-scoping.mjs` (27 cases).
+
+### B11. Malformed sub-user header → 500 + stack-trace log spam — ✅ FIXED (2026-12-28)
+`src/index.ts` route wrapper: `rootForRequest` threw a plain Error for an
+invalid `x-dshpw-user`, landing in the generic catch → 500 + full stack in
+`~/.dsh/logs/deep-projects.log`. Fix: dedicated `InvalidUserError`, caught in
+the wrapper → clean 403, no log noise. Test: `test-scoping.mjs`.
+
+### B12. Upload dock leaked cross-user progress — ✅ FIXED (2026-12-28)
+`src/index.ts` `/api/deep-projects/uploads` returned every active piece upload
+to every caller (module-global `activeParts`), so a sub-user could see the
+owner's in-flight upload slugs/filenames. Fix: entries carry their `root`; the
+route filters to its own (per-user) root.
+
+### B13. User names could start with a dot — ✅ FIXED (2026-12-28)
+`src/index.ts` `USER_NAME_RE` allowed a leading `.` (only all-dot strings were
+blocked), which would create hidden directories under the user root. Fix:
+first char must be `[A-Za-z0-9_@-]`. Tests: `test-scoping.mjs`.
+
 ## Open weaknesses / improvement plan (not fixed — needs decisions)
 
 ### W1b. Upstream dsh seats (the real fix for W1)

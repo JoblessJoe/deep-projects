@@ -146,4 +146,6 @@ MIT
 Set `DSH_PROJECTS_USER_ROOT=/srv/users` and put the [dsh-passwords](https://github.com/JoblessJoe/dsh-passwords) fork
 (2.7.8-sso.17 or newer) in front of dsh. It sends the sub-user's name in an `x-dshpw-user` header (clients cannot
 set it); that user's projects then live in `/srv/users/<name>/projects`, and agent tools follow the chat's folder.
-The owner keeps the shared `DSH_PROJECTS_ROOT`. Without the variable nothing changes.
+The owner keeps the shared `DSH_PROJECTS_ROOT`. A chat of a sub-user that does not live inside their user root has
+no projects access at all (its agent tools refuse instead of touching the shared root). Without the variable
+nothing changes.

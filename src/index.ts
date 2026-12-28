@@ -47,11 +47,12 @@ function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 }
 
 // Active piece uploads, for the dock: lets any tab (or a reloaded page) see an upload it didn't start.
-const activeParts = new Map<string, { slug: string; name: string; got: number; n: number; total: number; chunk: number; at: number }>()
+// `root` scopes the dock: per-user scoping must never show one user's uploads to another.
+const activeParts = new Map<string, { slug: string; name: string; got: number; n: number; total: number; chunk: number; at: number; root: string }>()
 
 type PartMap = { total: number; chunk: number; v: string; got: number[] }
 
-async function pieceUpload(request: Request, dest: string, q: URLSearchParams, slug: string, name: string): Promise<Response> {
+async function pieceUpload(request: Request, dest: string, q: URLSearchParams, slug: string, name: string, root: string): Promise<Response> {
   const bad = (error: string) => json({ ok: false, code: 'badBody', error }, 400)
   const total = Number(q.get('total'))
   const chunk = Number(q.get('chunk'))
@@ -93,7 +94,7 @@ async function pieceUpload(request: Request, dest: string, q: URLSearchParams, s
       const m = await ensure()
       if (!m.got.includes(idx)) m.got.push(idx)
       await writeFile(mapFile, JSON.stringify(m))
-      activeParts.set(part, { slug, name, got: m.got.length, n, total, chunk, at: Date.now() })
+      activeParts.set(part, { slug, name, got: m.got.length, n, total, chunk, at: Date.now(), root })
     })
   }
 
@@ -136,8 +137,9 @@ function projectsRoot(): string {
 // `x-dshpw-user` header (set by the dsh-passwords gateway for sub-users, stripped from
 // client input) works on <userRoot>/<name>/projects instead of the shared root. Agent tools
 // follow the chat: a chat whose working directory lives under <userRoot>/<name>/ uses that
-// user's projects. Names are validated; nothing user-supplied is ever used as a path.
-const USER_NAME_RE = /^(?!\.+$)[A-Za-z0-9_.@-]{1,64}$/
+// user's projects; any other chat gets NO projects access (never the shared root). Names
+// are validated; nothing user-supplied is ever used as a path.
+const USER_NAME_RE = /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,63}$/
 
 function userRoot(): string {
   return process.env.DSH_PROJECTS_USER_ROOT?.trim() ?? ''
@@ -147,23 +149,31 @@ function userProjectsRoot(name: string): string {
   return join(userRoot(), name, 'projects')
 }
 
-/** Projects root for one HTTP request. */
+/** Malformed sub-user identity header. Callers answer 403 — never the shared root. */
+export class InvalidUserError extends Error {
+  constructor() { super('invalid user'); this.name = 'InvalidUserError' }
+}
+
+/** Projects root for one HTTP request. Throws InvalidUserError on a malformed sub-user header. */
 export function rootForRequest(request: Request, base: string): string {
   const name = request.headers.get('x-dshpw-user')?.trim() ?? ''
   if (userRoot() === '' || name === '') return base
   // A sub-user header that is not a valid name must never fall back to the shared root.
-  if (!USER_NAME_RE.test(name)) throw new Error('invalid user')
+  if (!USER_NAME_RE.test(name)) throw new InvalidUserError()
   return userProjectsRoot(name)
 }
 
-/** Projects root for an agent, from where its chat lives. */
-export function rootForCwd(cwd: string | undefined, base: string): string {
+/** Projects root for an agent, from where its chat lives.
+ *  With per-user scoping on, a chat outside <userRoot>/ (or without a cwd) yields null:
+ *  its agent tools must refuse, never fall back to the shared root. */
+export function rootForCwd(cwd: string | undefined, base: string): string | null {
   const ur = userRoot()
-  if (ur === '' || !cwd) return base
+  if (ur === '') return base
+  if (!cwd) return null
   const prefix = ur.replace(/\/+$/, '') + '/'
-  if (!cwd.startsWith(prefix)) return base
+  if (!cwd.startsWith(prefix)) return null
   const name = cwd.slice(prefix.length).split('/')[0] ?? ''
-  return USER_NAME_RE.test(name) ? userProjectsRoot(name) : base
+  return USER_NAME_RE.test(name) ? userProjectsRoot(name) : null
 }
 
 function json(value: unknown, status = 200): Response {
@@ -361,11 +371,12 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
     },
     {
       // Piece uploads that received data in the last 90 s (any tab), for the progress chip.
+      // Only uploads into this route's (per-user) root — the dock never shows another user's.
       path: '/api/deep-projects/uploads', methods: ['GET'],
       handle: async () => {
         const now = Date.now()
         for (const [k, v] of activeParts) if (now - v.at > 90_000) activeParts.delete(k)
-        return json({ ok: true, uploads: [...activeParts.values()] })
+        return json({ ok: true, uploads: [...activeParts.values()].filter((u) => u.root === root) })
       },
     },
     {
@@ -386,7 +397,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         const dest = join(destDir, ...parts)
         await mkdir(dirname(dest), { recursive: true })
         if (parse(request).get('chunk') !== null) {
-          try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
+          try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name, root) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
         }
         if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
         // Chunked mode (?offset=&total=): the client sends big files in pieces
@@ -514,12 +525,18 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
 }
 
 /** The eight agent-facing tools, bound to a projects root. */
-export function buildTools(rootArg: string | (() => string)): Array<{
+export function buildTools(rootArg: string | (() => string | null)): Array<{
   name: string; description: string; parameters: Record<string, unknown>
   output: { schema: Record<string, unknown>; render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
   execute: (args: any) => Promise<unknown>
 }> {
-  const R = (): string => (typeof rootArg === 'function' ? rootArg() : rootArg)
+  // A null root (per-user scoping on, chat outside the user root) must refuse,
+  // never touch the shared root.
+  const R = (): string => {
+    const r = typeof rootArg === 'function' ? rootArg() : rootArg
+    if (r === null) throw new Error('no projects access for this chat (outside the per-user projects scope)')
+    return r
+  }
   const render = (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }]
   const recordSchema = {
     type: 'object',
@@ -808,6 +825,10 @@ export function apply(ctx: any): void {
               const scoped = buildRoutes(rootForRequest(request, root)).find((r) => r.path === route.path) ?? route
               return await scoped.handle(request)
             } catch (error) {
+              // A malformed sub-user header is a client error (403), not a server error.
+              if (error instanceof InvalidUserError) {
+                return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403)
+              }
               return fail(request, error, 'internalError', 500)
             }
           },
