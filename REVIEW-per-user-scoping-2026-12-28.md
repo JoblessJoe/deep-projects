@@ -97,3 +97,13 @@ Consider rejecting a leading `.` for tidiness.
 (a) is solid — unscoped users cannot notice or be broken by this.
 (b) has one real isolation hole (FINDING 1) that should be closed before sub-users
 are trusted with the feature; everything else is polish.
+
+---
+
+**RESOLVED 2026-12-28** (same day, after review): FINDING 1 → B10 (tools refuse
+outside the user scope), FINDING 3 → B11 (clean 403), FINDING 4 → B12 (dock
+filtered per root), FINDING 6 → B13 (no leading-dot names), FINDING 5 →
+`scripts/test-scoping.mjs` (27 cases, wired into `npm test`). FINDING 2 verified
+in dsh-passwords 2.7.8-sso.18 (`src/proxy.ts:911` strips the header from client
+input, `:979` sets it for sub-users only). Shipped as v0.5.1, published to npm,
+profile synced + dsh-web restarted, plugin loads clean. Details: BUGS.md B10-B13.
