@@ -44,8 +44,9 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
   if (pieceMax && chunk > pieceMax) return bad(`chunk too large (max ${pieceMax})`)
   // reject before any file is created; bytes of an earlier attempt are already counted in usage
   // status / finish-only calls add no bytes (a retried finish must not be charged twice)
+  const finishOnly = q.get('finish') !== null && q.get('idx') === null
+  if (!finishOnly) checkFileSize(total)
   if (q.get('idx') !== null) {
-    checkFileSize(total)
     await checkQuota(root, total - (await stat(part0(dest)).then(s => s.size, () => 0)))
   }
   const n = Math.ceil(total / chunk)

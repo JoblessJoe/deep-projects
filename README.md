@@ -151,6 +151,15 @@ The owner keeps the shared `DSH_PROJECTS_ROOT`. A chat of a sub-user that does n
 no projects access at all (its agent tools refuse instead of touching the shared root). The owner's chats inside the shared `DSH_PROJECTS_ROOT` keep their tools; this relies on the gateway never letting sub-users into that folder. Without the variable
 nothing changes.
 
+## Shared projects, read-only (optional)
+
+With per-user projects on, set `DSH_PROJECTS_SHARING=1` (default off) to let an owner share a project with other users **read-only**.
+
+- **Owner:** `POST /api/deep-projects/share?slug=<slug>` with `{"user":"bob","role":"read"}` adds a member; `"role":null` removes them (effective immediately). `GET` lists members. The list lives in `<owner projects>/<slug>/members.json`; deleting that file makes the project private again.
+- **Member:** addresses the project as `owner:slug`. Allowed: `detail` and `notes` (GET), `projects_read`, `projects_search_knowledge`, and `projects_list` / `/list` (extra `shared` array). Everything else on a shared project (notes, instructions, uploads, rename, star, archive, delete, share, memory tools, `projects_update`, `projects_add_knowledge`) is refused (403 / tool error). Non-members get 404.
+- **Read-only is enforced by this plugin only, not by the operating system.** All users share one OS account, so an agent with shell access can still read or change the owner's files. Treat it as a guard against mistakes, not against hostile users. Chats cannot be started inside someone else's project.
+- No web UI yet: the API and tools are in place; the client does not show a "Shared with me" section.
+
 ## Quotas and upload caps (optional)
 
 Limits apply per projects root (per user when scoping is on). `0` = unlimited. Without `DSH_PROJECTS_USER_ROOT` all defaults are off and nothing changes.

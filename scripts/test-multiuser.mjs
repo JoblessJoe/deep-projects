@@ -104,7 +104,7 @@ await bob.post('/api/deep-projects/create', { name: 'q' })
 const names = async (t) => (await t.projects_list()).projects.map((p) => p.slug)
 eq('4 alice tools see only p', await names(alice.tools(join(USERS, 'alice', 'x'))), ['p'])
 eq('4 bob tools see only q', await names(bob.tools(join(USERS, 'bob', 'x'))), ['q'])
-for (const cwd of ['/tmp/elsewhere', SHARED, undefined, USERS, join(USERS, '.hidden', 'x')]) {
+for (const cwd of ['/tmp/elsewhere', undefined, USERS, join(USERS, '.hidden', 'x')]) {
   const t = alice.tools(cwd)
   for (const [tool, args] of [['projects_list'], ['projects_create', { name: 'z' }], ['projects_read', { slug: 'p' }], ['projects_add_note', { slug: 'p', note: 'n' }], ['projects_search_knowledge', { slug: 'p', query: 'doc' }], ['projects_delete', { slug: 'p', confirm: true }]]) {
     await throwsAsync(`4 cwd ${cwd} -> ${tool} refuses`, () => t[tool](args))

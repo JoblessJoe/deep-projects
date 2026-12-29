@@ -7,6 +7,7 @@ import {
 } from './core.js'
 import { userRoot, chatsInProject } from './scope.js'
 import { auditTool } from './audit.js'
+import { sharingOn, userOfRoot, resolveShared, sharedWithMe, ReadOnlyError } from './share.js'
 
 /** The eight agent-facing tools, bound to a projects root. */
 export function buildTools(rootArg: string | (() => string | null), liveCwds: () => string[] = () => []): Array<{
@@ -21,6 +22,11 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
     if (r === null) throw new Error('no projects access for this chat (outside the per-user projects scope)')
     return r
   }
+  // Read tools accept `owner:slug` for a project shared with this chat's user (member role checked
+  // on every call); everything else is refused for such a slug in the wrapper below.
+  const target = async (ref: string): Promise<{ root: string; slug: string }> =>
+    ref.includes(':') && sharingOn() ? resolveShared(userOfRoot(R()), ref) : { root: R(), slug: ref }
+  const READ_SHARED = new Set(['projects_read', 'projects_search_knowledge'])
   const render = (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }]
   const recordSchema = {
     type: 'object',
@@ -34,7 +40,7 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
     },
     required: ['slug', 'name', 'createdAt'],
   }
-  return [
+  const tools: ReturnType<typeof buildTools> = [
     {
       name: 'projects_list',
       description: 'List projects: named workspaces (each with AGENTS.md instructions and a knowledge/ folder) that group related chats. Returns slug, name, description, star state, and archived flag (archived projects are hidden from the UI but still listed here).',
@@ -47,7 +53,10 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
         },
         render,
       },
-      execute: async () => ({ projects: await listProjects(R()) }),
+      execute: async () => {
+        const me = sharingOn() ? userOfRoot(R()) : null
+        return { projects: await listProjects(R()), ...(me ? { shared: await sharedWithMe(me) } : {}) }
+      },
     },
     {
       name: 'projects_create',
@@ -112,9 +121,10 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
         render,
       },
       execute: async (args: { slug: string }) => {
-        const project = await getProject(R(), args.slug)
+        const t = await target(args.slug)
+        const project = await getProject(t.root, t.slug)
         if (!project) throw new Error('no such project: ' + args.slug)
-        return { ...project, memory: await readNotes(R(), args.slug) }
+        return { ...project, memory: await readNotes(t.root, t.slug) }
       },
     },
     {
@@ -190,7 +200,8 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
         render,
       },
       execute: async (args: { slug: string; query: string; limit?: number }) => {
-        const r = await searchKnowledge(R(), args.slug, args.query, args.limit ?? 5)
+        const t = await target(args.slug)
+        const r = await searchKnowledge(t.root, t.slug, args.query, args.limit ?? 5)
         return { ok: true, ...r }
       },
     },
@@ -303,4 +314,14 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
       },
     },
   ]
+  // Single choke point: a mutating tool never acts on a shared (`owner:slug`) project.
+  for (const t of tools) {
+    if (READ_SHARED.has(t.name)) continue
+    const run = t.execute
+    t.execute = async (args: any) => {
+      if (typeof args?.slug === 'string' && args.slug.includes(':')) throw new ReadOnlyError()
+      return run(args)
+    }
+  }
+  return tools
 }

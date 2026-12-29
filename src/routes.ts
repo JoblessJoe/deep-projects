@@ -10,6 +10,7 @@ import {
 import { json, fail, parse } from './http.js'
 import { activeParts, knowledgeUpload } from './uploads.js'
 import { auditRoute, peekBody } from './audit.js'
+import { sharingOn, userOfRoot, resolveShared, sharedWithMe, readMembers, setMember, NotSharedError } from './share.js'
 import { InvalidUserError, rootForRequest, rootForCwd, liveCwds, chatsInProject } from './scope.js'
 
 export type Route = { path: string; methods: string[]; handle: (request: Request, root: string) => Promise<Response>; ownRoot?: boolean }
@@ -44,7 +45,8 @@ export function routeTable(deps: Deps): Route[] {
           }))
         })
         gcRootLazy(root, (e) => console.error('[deep-projects] gc failed', e))
-        return json({ ok: true, projects, usage: await usageInfo(root, projects.length) })
+        const me = sharingOn() ? userOfRoot(root) : null
+        return json({ ok: true, projects, usage: await usageInfo(root, projects.length), ...(me ? { shared: await sharedWithMe(me) } : {}) })
       },
     },
     {
@@ -158,6 +160,25 @@ export function routeTable(deps: Deps): Route[] {
         } catch (error) {
           return fail(request, error, 'notFound', 404)
         }
+      },
+    },
+    {
+      // Owner-only member list: GET lists, POST {user, role:'read'|null} adds/removes.
+      path: '/api/deep-projects/share', methods: ['GET', 'POST'],
+      handle: async (request, root) => {
+        const bad = guard(request)
+        if (bad) return bad
+        if (!sharingOn()) return json({ ok: false, code: 'sharingOff', error: 'sharing is not enabled' }, 403)
+        const slug = parse(request).get('slug')!
+        if (!(await getProject(root, slug))) return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
+        if (request.method === 'GET') return json({ ok: true, members: await readMembers(root, slug) })
+        let body: { user?: unknown; role?: unknown } = {}
+        try { body = await request.json() } catch { /* fall through */ }
+        if (typeof body.user !== 'string' || (body.role !== 'read' && body.role !== null)) {
+          return json({ ok: false, code: 'badBody', error: "user and role ('read' or null) required" }, 400)
+        }
+        try { return json({ ok: true, members: await setMember(root, slug, body.user, body.role) }) }
+        catch (error) { return fail(request, error, 'badBody', 400) }
       },
     },
     {
@@ -322,9 +343,31 @@ export async function handleMove(ctx: any, request: Request, root: string): Prom
   }
 }
 
+/** Shared-project addressing (`slug=owner:slug`): members get GET detail/notes only; any other route or method is 403. */
+const SHARED_READ = new Set(['/api/deep-projects/detail', '/api/deep-projects/notes'])
+async function sharedRoute(request: Request, route: Route, myRoot: string): Promise<Response> {
+  let t
+  try { t = await resolveShared(userOfRoot(myRoot), parse(request).get('slug')!) }
+  catch (e) { if (e instanceof NotSharedError) return json({ ok: false, code: 'notFound', error: 'no such project' }, 404); throw e }
+  if (request.method !== 'GET' || !SHARED_READ.has(route.path)) {
+    return json({ ok: false, code: 'readOnly', error: 'read-only: this is a shared project you can only read' }, 403)
+  }
+  const url = new URL(request.url)
+  url.searchParams.set('slug', t.slug)
+  const res = await route.handle(new Request(url, { method: 'GET', headers: request.headers }), t.root)
+  const out: any = await res.clone().json().catch(() => null)
+  if (!out?.project) return res
+  // No path (a chat cwd in the owner's tree would map to owner-level tool rights); tag owner/role instead.
+  const { path: _p, ...project } = out.project
+  return json({ ...out, project: { ...project, ref: `${t.owner}:${t.slug}`, owner: t.owner, role: 'read' } }, res.status)
+}
+
 /** Route wrapper: resolve the request's (per-user) root once and map errors to responses. */
 export async function dispatch(request: Request, route: Route, root: string): Promise<Response> {
   try {
+    if (!route.ownRoot && sharingOn() && (new URL(request.url).searchParams.get('slug') ?? '').includes(':')) {
+      return await sharedRoute(request, route, rootForRequest(request, root))
+    }
     const peek = peekBody(request) // audit needs small JSON bodies after the handler consumed them
     const res = await route.handle(request, route.ownRoot ? root : rootForRequest(request, root))
     await auditRoute(request, res, peek)
