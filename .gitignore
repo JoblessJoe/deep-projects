@@ -2,4 +2,5 @@ node_modules/
 *.tmp
 .claude/
 docs/multiuser/
-REVIEW-full-*.md
+*.md
+!README.md
