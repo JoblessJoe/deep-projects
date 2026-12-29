@@ -91,7 +91,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/smoke.mjs && node scripts/test-core.mjs && node scripts/test-search.mjs && node scripts/test-scoping.mjs && node scripts/test-multiuser.mjs && node scripts/simulate-client.mjs"
+    "test": "node scripts/smoke.mjs && node scripts/test-core.mjs && node scripts/test-search.mjs && node scripts/test-scoping.mjs && node scripts/test-multiuser.mjs && node scripts/test-audit.mjs && node scripts/simulate-client.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

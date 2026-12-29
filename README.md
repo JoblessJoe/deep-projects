@@ -149,3 +149,10 @@ set it); that user's projects then live in `/srv/users/<name>/projects`, and age
 The owner keeps the shared `DSH_PROJECTS_ROOT`. A chat of a sub-user that does not live inside their user root has
 no projects access at all (its agent tools refuse instead of touching the shared root). Without the variable
 nothing changes.
+
+## Operating multi-user
+
+- **Logs:** `~/.dsh/logs/deep-projects.log` (errors) and `~/.dsh/logs/deep-projects-audit.log` (one JSON line per successful write: `ts, user, via, action, slug, detail`; names and sizes only, never file or memory text). Both rotate to `.1` at 1 MB.
+- **Removing a user:** `DSH_PROJECTS_USER_ROOT=/srv/users node scripts/purge-user.mjs <name>` shows size and project count (dry-run). Add `--apply` to move the folder to `<userRoot>/.trash/<name>-<timestamp>`; nothing is deleted.
+- **Ownership:** all user data is owned by the OS user running dsh; separation between users is enforced by the plugin, not the file system.
+- **Paths:** `/list` and `/detail` return absolute server paths (the client needs them for chat folders).

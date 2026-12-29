@@ -6,6 +6,7 @@ import {
   appendNote, readNotes, setNotes, setGoal,
 } from './core.js'
 import { userRoot } from './scope.js'
+import { auditTool } from './audit.js'
 
 /** The eight agent-facing tools, bound to a projects root. */
 export function buildTools(rootArg: string | (() => string | null)): Array<{
@@ -73,6 +74,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
       },
       execute: async (args: { name: string; description?: string }) => {
         const project = await createProject(R(), args.name, args.description ?? '')
+        auditTool(R(), 'create', project.slug, { name: project.name })
         return { ok: true, project, path: join(R(), project.slug) }
       },
     },
@@ -163,6 +165,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
           if (!(await setArchived(R(), args.slug, args.archived))) throw new Error('no such project: ' + args.slug)
           changed.push('archived')
         }
+        for (const a of new Set(changed.map((c) => ({ name: 'rename', description: 'rename', pinned: 'star', archived: 'archive' } as Record<string, string>)[c] ?? c))) auditTool(R(), a, args.slug)
         return { ok: true, changed }
       },
     },
@@ -217,6 +220,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
           if (!resolve(args.source).startsWith(own)) throw new Error('source must be inside your own folder')
         }
         const name = await importKnowledge(R(), args.slug, args.source)
+        auditTool(R(), 'knowledge-import', args.slug, { name })
         return { ok: true, name }
       },
     },
@@ -241,6 +245,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
       },
       execute: async (args: { slug: string; text: string }) => {
         const notes = await appendNote(R(), args.slug, args.text)
+        auditTool(R(), 'note', args.slug, { size: args.text.length })
         return { ok: true, notes }
       },
     },
@@ -265,6 +270,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
       },
       execute: async (args: { slug: string; text: string }) => {
         const notes = await setNotes(R(), args.slug, args.text)
+        auditTool(R(), 'memory-set', args.slug, { size: args.text.length })
         return { ok: true, notes }
       },
     },
@@ -286,6 +292,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
       },
       execute: async (args: { slug: string }) => {
         await deleteProject(R(), args.slug)
+        auditTool(R(), 'delete', args.slug)
         return { ok: true }
       },
     },
