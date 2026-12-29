@@ -13,7 +13,7 @@ const OVERLAP = 200
 
 type Chunk = { n: number; text: string; tf: [string, number][]; len: number }
 type Entry = { path: string; size: number; mtimeMs: number; chunks: Chunk[]; error?: string }
-type Index = { v: 3; files: Entry[] }
+type Index = { v: 4; files: Entry[] }
 export type Hit = { file: string; chunk: number; score: number; text: string }
 export type SearchResult = {
   hits: Hit[]
@@ -22,13 +22,14 @@ export type SearchResult = {
 }
 
 const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu
-/** Words, plus overlapping character bigrams of every CJK run (no word segmentation: 日本 matches 日本語). */
-export const tokens = (s: string) => {
-  const out = s.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+/** Words (CJK stripped), plus per CJK run: single characters and overlapping bigrams when indexing; only bigrams
+ *  (or the lone character) for a query, so 日本 matches 日本語 and 猫 matches 猫がいる without unigram noise. */
+export const tokens = (s: string, query = false) => {
+  const out = s.replace(CJK_RUN, ' ').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
   for (const run of s.match(CJK_RUN) ?? []) {
     const cs = [...run] // code points, so astral Han characters are not split
-    if (cs.length === 1) out.push(cs[0]) // single-character queries/words (猫)
-    else for (let i = 0; i + 2 <= cs.length; i++) out.push(cs[i] + cs[i + 1])
+    if (!query || cs.length === 1) out.push(...cs)
+    for (let i = 0; i + 2 <= cs.length; i++) out.push(cs[i] + cs[i + 1])
   }
   return out
 }
@@ -92,7 +93,7 @@ async function refresh(root: string, slug: string, maxIndexBytes: number) {
   let old = new Map<string, Entry>()
   try {
     const j = JSON.parse(await readFile(ipath, 'utf8')) as Index
-    if (j.v === 3) old = new Map(j.files.map(f => [f.path, f]))
+    if (j.v === 4) old = new Map(j.files.map(f => [f.path, f]))
   } catch { /* none / corrupt: rebuild */ }
   let names: string[] = []
   try { names = await walk(kdir) } catch { /* none */ }
@@ -101,7 +102,7 @@ async function refresh(root: string, slug: string, maxIndexBytes: number) {
   let reindexed = 0
   const save = async (): Promise<void> => {
     await mkdir(idir, { recursive: true })
-    const data = JSON.stringify({ v: 3, files } satisfies Index)
+    const data = JSON.stringify({ v: 4, files } satisfies Index)
     if (Buffer.byteLength(data) > maxIndexBytes) return // over the storage quota: results still come from memory
     const tmp = `${ipath}.${process.pid}.tmp`
     await writeFile(tmp, data)
@@ -128,7 +129,7 @@ async function refresh(root: string, slug: string, maxIndexBytes: number) {
 }
 
 export async function search(root: string, slug: string, query: string, limit = 5, maxIndexBytes = Infinity): Promise<SearchResult> {
-  const q = [...new Set(tokens(query))]
+  const q = [...new Set(tokens(query, true))]
   const { files, skipped, reindexed } = await refresh(root, slug, maxIndexBytes)
   const all = files.flatMap(f => f.chunks.map(c => ({ file: f.path, c, tf: new Map(c.tf) })))
   const N = all.length || 1
