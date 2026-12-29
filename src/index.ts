@@ -814,6 +814,55 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
   ]
 }
 
+/** POST /api/deep-projects/move — exported so tests can drive it with a fake ctx. */
+export async function handleMove(ctx: any, request: Request, root: string): Promise<Response> {
+  let body: { sessionId?: string; slug?: string | null } = {}
+  try { body = await request.json() } catch { /* fall through */ }
+  const agent = typeof body.sessionId === 'string' ? ctx.agents?.get(body.sessionId) : undefined
+  if (!agent) return json({ ok: false, code: 'notLoaded', error: 'chat is not loaded' }, 409)
+  let reqRoot: string
+  try { reqRoot = rootForRequest(request, root) } catch { return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403) }
+  // A scoped (sub-user) request may only move chats that live in its own projects scope.
+  if (reqRoot !== root && rootForCwd(agent.session.header?.cwd, root) !== reqRoot) {
+    return json({ ok: false, code: 'forbidden', error: 'not your chat' }, 403)
+  }
+  let target: string
+  if (body.slug) {
+    if (!isValidSlug(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
+    target = join(reqRoot, body.slug)
+  } else {
+    const original: string | undefined = agent.session.header?.cwd
+    const inProjects = !original || original === reqRoot || original.startsWith(reqRoot + '/')
+    target = inProjects ? ctx.workingDirectory.defaultDirectory : original
+  }
+  try {
+    let cwd = ''
+    await agent.runMaintenance(async (signal: AbortSignal) => { cwd = await ctx.workingDirectory.set(agent, target, signal) })
+    // Record the explicit move so the client never has to guess a
+    // chat's project from its cwd (a moved/renamed folder must not
+    // silently claim or lose chats).
+    await setChatProject(reqRoot, body.sessionId, body.slug ?? null).catch(() => { /* bookkeeping only */ })
+    return json({ ok: true, cwd })
+  } catch (error) {
+    return fail(request, error, 'busy', 409)
+  }
+}
+
+/** Route wrapper: rebuild the route for the request's (per-user) root and map errors to responses. */
+export async function dispatch(request: Request, route: { path: string; handle: (r: Request) => Promise<Response> }, root: string): Promise<Response> {
+  try {
+    // Routes are bound to one root; rebuild them for the request's (per-user) root.
+    const scoped = buildRoutes(rootForRequest(request, root)).find((r) => r.path === route.path) ?? route
+    return await scoped.handle(request)
+  } catch (error) {
+    // A malformed sub-user header is a client error (403), not a server error.
+    if (error instanceof InvalidUserError) {
+      return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403)
+    }
+    return fail(request, error, 'internalError', 500)
+  }
+}
+
 export const inject = ['connection', 'agents', 'workingDirectory']
 
 export function apply(ctx: any): void {
@@ -829,19 +878,7 @@ export function apply(ctx: any): void {
           path: route.path,
           methods: route.methods,
           requestBody: 'buffered',
-          fetch: async (request: Request): Promise<Response> => {
-            try {
-              // Routes are bound to one root; rebuild them for the request's (per-user) root.
-              const scoped = buildRoutes(rootForRequest(request, root)).find((r) => r.path === route.path) ?? route
-              return await scoped.handle(request)
-            } catch (error) {
-              // A malformed sub-user header is a client error (403), not a server error.
-              if (error instanceof InvalidUserError) {
-                return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403)
-              }
-              return fail(request, error, 'internalError', 500)
-            }
-          },
+          fetch: (request: Request): Promise<Response> => dispatch(request, route, root),
         }),
         `deep-projects.route${route.path}`,
       )
@@ -857,38 +894,7 @@ export function apply(ctx: any): void {
       path: '/api/deep-projects/move',
       methods: ['POST'],
       requestBody: 'buffered',
-      fetch: async (request: Request): Promise<Response> => {
-        let body: { sessionId?: string; slug?: string | null } = {}
-        try { body = await request.json() } catch { /* fall through */ }
-        const agent = typeof body.sessionId === 'string' ? ctx.agents?.get(body.sessionId) : undefined
-        if (!agent) return json({ ok: false, code: 'notLoaded', error: 'chat is not loaded' }, 409)
-        let reqRoot: string
-        try { reqRoot = rootForRequest(request, root) } catch { return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403) }
-        // A scoped (sub-user) request may only move chats that live in its own projects scope.
-        if (reqRoot !== root && rootForCwd(agent.session.header?.cwd, root) !== reqRoot) {
-          return json({ ok: false, code: 'forbidden', error: 'not your chat' }, 403)
-        }
-        let target: string
-        if (body.slug) {
-          if (!isValidSlug(body.slug)) return json({ ok: false, code: 'badSlug', error: 'invalid slug' }, 400)
-          target = join(reqRoot, body.slug)
-        } else {
-          const original: string | undefined = agent.session.header?.cwd
-          const inProjects = !original || original === reqRoot || original.startsWith(reqRoot + '/')
-          target = inProjects ? ctx.workingDirectory.defaultDirectory : original
-        }
-        try {
-          let cwd = ''
-          await agent.runMaintenance(async (signal: AbortSignal) => { cwd = await ctx.workingDirectory.set(agent, target, signal) })
-          // Record the explicit move so the client never has to guess a
-          // chat's project from its cwd (a moved/renamed folder must not
-          // silently claim or lose chats).
-          await setChatProject(reqRoot, body.sessionId, body.slug ?? null).catch(() => { /* bookkeeping only */ })
-          return json({ ok: true, cwd })
-        } catch (error) {
-          return fail(request, error, 'busy', 409)
-        }
-      },
+      fetch: (request: Request): Promise<Response> => handleMove(ctx, request, root),
     }), 'deep-projects.route/api/deep-projects/move')
   }
 
