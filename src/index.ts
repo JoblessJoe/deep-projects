@@ -13,7 +13,7 @@
 // on every read.
 
 import { homedir } from 'node:os'
-import { join, dirname, basename } from 'node:path'
+import { join, dirname, basename, resolve } from 'node:path'
 import { appendFileSync, mkdirSync, statSync, renameSync, createWriteStream } from 'node:fs'
 import { open, readFile, writeFile, rename, rm, stat, truncate } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
@@ -170,7 +170,8 @@ export function rootForCwd(cwd: string | undefined, base: string): string | null
   const ur = userRoot()
   if (ur === '') return base
   if (!cwd) return null
-  const prefix = ur.replace(/\/+$/, '') + '/'
+  cwd = resolve(cwd) // collapse `..` and `//` before the prefix test
+  const prefix = resolve(ur) + '/'
   if (!cwd.startsWith(prefix)) return null
   const name = cwd.slice(prefix.length).split('/')[0] ?? ''
   return USER_NAME_RE.test(name) ? userProjectsRoot(name) : null
@@ -391,6 +392,9 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
         const parts = name.split('/')
         if (!name || name.includes('\\') || parts.some(x => !x || x.startsWith('.'))) {
           return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
+        }
+        if (!(await listProjects(root)).some(r => r.slug === parse(request).get('slug'))) {
+          return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
         }
         const { mkdir } = await import('node:fs/promises')
         const destDir = join(root, parse(request).get('slug')!, 'knowledge')
@@ -673,11 +677,11 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
           changed.push('instructions')
         }
         if (args.pinned !== undefined) {
-          await setStarred(R(), args.slug, args.pinned)
+          if (!(await setStarred(R(), args.slug, args.pinned))) throw new Error('no such project: ' + args.slug)
           changed.push('pinned')
         }
         if (args.archived !== undefined) {
-          await setArchived(R(), args.slug, args.archived)
+          if (!(await setArchived(R(), args.slug, args.archived))) throw new Error('no such project: ' + args.slug)
           changed.push('archived')
         }
         return { ok: true, changed }
@@ -728,6 +732,11 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
         render,
       },
       execute: async (args: { slug: string; source: string }) => {
+        // Scoped: the tool runs with server rights, so only the user's own tree may be copied.
+        if (userRoot() !== '') {
+          const own = dirname(R()) + '/'
+          if (!resolve(args.source).startsWith(own)) throw new Error('source must be inside your own folder')
+        }
         const name = await importKnowledge(R(), args.slug, args.source)
         return { ok: true, name }
       },

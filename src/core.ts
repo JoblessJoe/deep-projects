@@ -10,7 +10,7 @@
 //   <root>/.projects.json  — cache: [{slug, name, description, starred, createdAt}]
 
 import {
-  mkdir, rm, readdir, readFile, writeFile, stat, cp,
+  mkdir, rm, readdir, readFile, writeFile as rawWriteFile, stat, lstat, cp, rename,
 } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 
@@ -39,6 +39,13 @@ export type ProjectDetail = ProjectRecord & {
   instructions: string
   knowledge: KnowledgeFile[]
   goal: string
+}
+
+/** Atomic write: a crash mid-write leaves the old file, never a truncated one. */
+async function writeFile(path: string, data: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.tmp`
+  await rawWriteFile(tmp, data)
+  await rename(tmp, path)
 }
 
 const STATE_NAME = '.projects.json'
@@ -236,6 +243,7 @@ async function reconcile(root: string, state: ProjectsState): Promise<ProjectsSt
       const st = await stat(join(root, name))
       if (!st.isDirectory()) continue
     } catch { continue }
+    if (!isValidSlug(name)) continue // would be listed but every action on it fails
     const existing = bySlug.get(name)
     if (existing) { out.push(existing); continue }
     out.push({
@@ -347,8 +355,10 @@ export async function createProject(
     if (slugs.has(slug)) {
       // find first free variant (inside the lock: no TOCTOU against concurrent creates)
       let n = 2
-      while (slugs.has(`${slug}-${n}`)) n++
-      slug = `${slug}-${n}`
+      const base = slug
+      const next = () => `${base.slice(0, 60 - String(n).length - 1)}-${n}`
+      while (slugs.has(next())) n++
+      slug = next()
     }
     const dir = join(root, slug)
     await mkdir(join(dir, KNOWLEDGE_DIR), { recursive: true })
@@ -367,6 +377,7 @@ export async function deleteProject(root: string, slug: string): Promise<void> {
   assertSlug(slug)
   await withRootLock(root, async () => {
     const state = await loadFullState(root)
+    if (!state.records.some(r => r.slug === slug)) throw new Error('no such project')
     state.records = state.records.filter(r => r.slug !== slug)
     // chats assigned to a deleted project fall out of it (cwd stays; the client
     // then shows them as plain chats until moved again)
@@ -440,8 +451,10 @@ export async function importKnowledge(
   await mkdir(destDir, { recursive: true })
   const name = basename(src)
   const dest = join(destDir, name)
+  // symlinks are refused: they would point outside the project and be followed by search/read
+  if ((await lstat(src)).isSymbolicLink()) throw new Error('symlinks are not allowed')
   // overwrite silently — re-uploading the same file is an update
-  await cp(src, dest, { recursive: true })
+  await cp(src, dest, { recursive: true, filter: async (s) => !(await lstat(s)).isSymbolicLink() })
   return name
 }
 
@@ -452,7 +465,7 @@ export async function deleteKnowledge(
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
   // path traversal guard: only plain filenames
-  if (name.includes('/') || name.includes('\\') || name.startsWith('.')) {
+  if (!name || name.includes('/') || name.includes('\\') || name.startsWith('.')) {
     throw new Error('invalid file name')
   }
   await rm(join(root, slug, KNOWLEDGE_DIR, name), { recursive: true, force: true })
