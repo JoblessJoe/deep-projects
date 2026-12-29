@@ -15,7 +15,7 @@
 // Layout: scope.ts (per-user roots) · http.ts (responses, logging) · uploads.ts
 // · routes.ts (route table + dispatch + move) · tools.ts (agent tools) · core.ts (data).
 
-import { projectsRoot, rootForCwd } from './scope.js'
+import { projectsRoot, rootForCwd, liveCwds } from './scope.js'
 import { routeTable, dispatch } from './routes.js'
 import { buildTools } from './tools.js'
 
@@ -23,7 +23,7 @@ import { buildTools } from './tools.js'
 // route layer stays the only consumer of dsh ctx).
 export * from './core.js'
 export { InvalidUserError, rootForRequest, rootForCwd } from './scope.js'
-export { buildRoutes, dispatch, handleMove } from './routes.js'
+export { buildRoutes, routeTable, dispatch, handleMove } from './routes.js'
 export { buildTools } from './tools.js'
 
 export const inject = ['connection', 'agents', 'workingDirectory']
@@ -54,7 +54,7 @@ export function apply(ctx: any): void {
   // Tools are per-agent: register on every agent as it is created.
   if (ctx.on && ctx.agents) {
     ctx.on('agent/created', ({ agent }: { agent: any }) => {
-      for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root))) {
+      for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root), () => liveCwds(ctx.agents))) {
         ctx.effect(
           () => agent.ctx.tools.register(tool),
           `deep-projects.tool.${tool.name}`,
@@ -65,7 +65,7 @@ export function apply(ctx: any): void {
     // session): register for those too, if the roots() list is available.
     try {
       for (const agent of ctx.agents.roots?.() ?? []) {
-        for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root))) {
+        for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root), () => liveCwds(ctx.agents))) {
           ctx.effect(
             () => agent.ctx.tools.register(tool),
             `deep-projects.tool.${tool.name}`,

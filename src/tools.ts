@@ -3,12 +3,12 @@ import { dirname, join, resolve } from 'node:path'
 import {
   searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge,
-  appendNote, readNotes, setNotes, setGoal,
+  appendNote, readNotes, setNotes, setGoal, INSTRUCTIONS_MAX, instructionsTooLarge,
 } from './core.js'
-import { userRoot } from './scope.js'
+import { userRoot, chatsInProject } from './scope.js'
 
 /** The eight agent-facing tools, bound to a projects root. */
-export function buildTools(rootArg: string | (() => string | null)): Array<{
+export function buildTools(rootArg: string | (() => string | null), liveCwds: () => string[] = () => []): Array<{
   name: string; description: string; parameters: Record<string, unknown>
   output: { schema: Record<string, unknown>; render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
   execute: (args: any) => Promise<unknown>
@@ -125,7 +125,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
           name: { type: 'string', description: 'New display name (1-60 chars).' },
           description: { type: 'string', description: 'New one-line description (empty clears it).' },
           goal: { type: 'string', description: 'What the project is for / what done looks like (empty clears it). Shown to every chat in the project.' },
-          instructions: { type: 'string', description: 'Full new AGENTS.md content (replaces it; read it with projects_read first).' },
+          instructions: { type: 'string', description: 'Full new AGENTS.md content (replaces it; max 32 KB; read it with projects_read first). The old version is kept in .history/.' },
           pinned: { type: 'boolean', description: 'Pin to (true) or unpin from (false) the sidebar.' },
           archived: { type: 'boolean', description: 'Archive (true: hidden from lists, files kept) or restore (false).' },
         },
@@ -151,7 +151,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
           changed.push('goal')
         }
         if (args.instructions !== undefined) {
-          if (args.instructions.length > 200_000) throw new Error('instructions too large')
+          if (args.instructions.length > INSTRUCTIONS_MAX) throw new Error(instructionsTooLarge())
           await setInstructions(R(), args.slug, args.instructions)
           changed.push('instructions')
         }
@@ -240,7 +240,7 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
         render,
       },
       execute: async (args: { slug: string; text: string }) => {
-        const notes = await appendNote(R(), args.slug, args.text)
+        const notes = await appendNote(R(), args.slug, args.text, 'agent')
         return { ok: true, notes }
       },
     },
@@ -270,11 +270,14 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
     },
     {
       name: 'projects_delete',
-      description: 'Delete a dsh-project: removes its folder (instructions, knowledge files) and metadata. Existing sessions are kept.',
+      description: 'Delete a dsh-project: removes its folder (instructions, knowledge files) and metadata. Existing sessions are kept. IRREVERSIBLE: only call after the user explicitly asked to delete this project; refuses while any chat is working inside it.',
       parameters: {
         type: 'object',
-        properties: { slug: { type: 'string', description: 'Project slug to delete.' } },
-        required: ['slug'],
+        properties: {
+          slug: { type: 'string', description: 'Project slug to delete.' },
+          confirm: { type: 'boolean', description: 'Must be true: the user explicitly asked to delete this project.' },
+        },
+        required: ['slug', 'confirm'],
       },
       output: {
         schema: {
@@ -284,7 +287,10 @@ export function buildTools(rootArg: string | (() => string | null)): Array<{
         },
         render,
       },
-      execute: async (args: { slug: string }) => {
+      execute: async (args: { slug: string; confirm?: boolean }) => {
+        if (args.confirm !== true) throw new Error('refused: confirm must be true, and only after the user explicitly asked to delete this project. Ask the user first.')
+        const n = chatsInProject(liveCwds(), R(), args.slug)
+        if (n > 0) throw new Error(`refused: ${n} chat(s) are working inside this project (possibly this one). Ask the user to delete it from the projects UI instead.`)
         await deleteProject(R(), args.slug)
         return { ok: true }
       },

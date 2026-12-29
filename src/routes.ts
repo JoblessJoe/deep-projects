@@ -4,11 +4,11 @@ import {
   listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
-  setChatProject, listChatProjects, pruneChatProjects, gcRootLazy,
+  setChatProject, listChatProjects, pruneChatProjects, gcRootLazy, INSTRUCTIONS_MAX, instructionsTooLarge,
 } from './core.js'
 import { json, fail, parse } from './http.js'
 import { activeParts, knowledgeUpload } from './uploads.js'
-import { InvalidUserError, rootForRequest, rootForCwd } from './scope.js'
+import { InvalidUserError, rootForRequest, rootForCwd, liveCwds, chatsInProject } from './scope.js'
 
 export type Route = { path: string; methods: string[]; handle: (request: Request, root: string) => Promise<Response>; ownRoot?: boolean }
 /** What routes need from dsh ctx (only /move uses it) plus the shared base root. */
@@ -135,8 +135,8 @@ export function routeTable(deps: Deps): Route[] {
         const bad = guard(request)
         if (bad) return bad
         const declared = Number(request.headers.get('content-length') ?? '')
-        if (declared > 512 * 1024) {
-          return json({ ok: false, code: 'bodyTooLarge', error: 'instructions too large' }, 413)
+        if (declared > INSTRUCTIONS_MAX * 4) {
+          return json({ ok: false, code: 'bodyTooLarge', error: instructionsTooLarge() }, 413)
         }
         let body: { text?: string } = {}
         try { body = await request.json() } catch { /* fall through */ }
@@ -144,8 +144,8 @@ export function routeTable(deps: Deps): Route[] {
           return json({ ok: false, code: 'badText', error: 'text required' }, 400)
         }
         // content-length can be absent or lying; check what we actually parsed.
-        if (body.text.length > 512 * 1024) {
-          return json({ ok: false, code: 'bodyTooLarge', error: 'instructions too large' }, 413)
+        if (body.text.length > INSTRUCTIONS_MAX) {
+          return json({ ok: false, code: 'bodyTooLarge', error: instructionsTooLarge() }, 413)
         }
         try {
           await setInstructions(root, parse(request).get('slug')!, body.text)
@@ -161,7 +161,12 @@ export function routeTable(deps: Deps): Route[] {
         const bad = guard(request)
         if (bad) return bad
         try {
-          await deleteProject(root, parse(request).get('slug')!)
+          const q = parse(request)
+          const n = chatsInProject(liveCwds(deps.agents), root, q.get('slug')!)
+          if (n > 0 && q.get('force') !== '1') {
+            return json({ ok: false, code: 'inUse', error: `${n} chat(s) are working inside this project`, chats: n }, 409)
+          }
+          await deleteProject(root, q.get('slug')!)
           return json({ ok: true })
         } catch (error) {
           return fail(request, error, 'notFound', 404)

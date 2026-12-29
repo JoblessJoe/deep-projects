@@ -14,7 +14,7 @@ const USERS = join(tmp, 'users')
 process.env.DSH_PROJECTS_ROOT = SHARED
 process.env.DSH_PROJECTS_USER_ROOT = USERS
 
-const { buildRoutes, buildTools, dispatch, handleMove, rootForCwd } = await import('../lib/index.js')
+const { buildRoutes, routeTable, buildTools, dispatch, handleMove, rootForCwd } = await import('../lib/index.js')
 
 let failures = 0
 const ok = (n) => console.log('ok  ', n)
@@ -106,7 +106,7 @@ eq('4 alice tools see only p', await names(alice.tools(join(USERS, 'alice', 'x')
 eq('4 bob tools see only q', await names(bob.tools(join(USERS, 'bob', 'x'))), ['q'])
 for (const cwd of ['/tmp/elsewhere', SHARED, undefined, USERS, join(USERS, '.hidden', 'x')]) {
   const t = alice.tools(cwd)
-  for (const [tool, args] of [['projects_list'], ['projects_create', { name: 'z' }], ['projects_read', { slug: 'p' }], ['projects_add_note', { slug: 'p', note: 'n' }], ['projects_search_knowledge', { slug: 'p', query: 'doc' }], ['projects_delete', { slug: 'p' }]]) {
+  for (const [tool, args] of [['projects_list'], ['projects_create', { name: 'z' }], ['projects_read', { slug: 'p' }], ['projects_add_note', { slug: 'p', note: 'n' }], ['projects_search_knowledge', { slug: 'p', query: 'doc' }], ['projects_delete', { slug: 'p', confirm: true }]]) {
     await throwsAsync(`4 cwd ${cwd} -> ${tool} refuses`, () => t[tool](args))
   }
 }
@@ -115,7 +115,7 @@ const esc = alice.tools(join(USERS, 'alice', '..', 'bob', 'x'))
 eq('4 users/alice/../bob/x -> bob only', await names(esc), ['q'])
 check('4 alice project still there', (await slugs(alice)).includes('p') && !(await exists(join(bobRoot, 'p'))))
 // a tool call from bob's chat cannot delete alice's p
-await throwsAsync('4 bob tool delete alice slug fails', () => bob.tools().projects_delete({ slug: 'p' }))
+await throwsAsync('4 bob tool delete alice slug fails', () => bob.tools().projects_delete({ slug: 'p', confirm: true }))
 check('4 p survived', await exists(join(aliceRoot, 'p')))
 
 // 5. /move -----------------------------------------------------------------------
@@ -154,6 +154,27 @@ const regular = []
 for (const f of await readdir(kdir)) { const st = await lstat(join(kdir, f)); if (st.isFile() && (await readFile(join(kdir, f), 'utf8')).includes('NEEDLE-4711')) regular.push(f) }
 check('7 add_knowledge does not copy symlink target into knowledge', regular.length === 0, JSON.stringify(regular))
 check('7 secret unchanged', (await readFile(secret, 'utf8')) === 'TOP-SECRET-NEEDLE-4711')
+
+// 7b. segment 3: delete route 409 while a chat is inside, ?force=1 deletes -----------------
+{
+  await alice.post('/api/deep-projects/create', { name: 'busy' })
+  const live = { roots: () => [mkAgent(join(aliceRoot, 'busy', 'sub'))] }
+  const del = async (q) => {
+    const request = new Request(URL0 + '/api/deep-projects/delete?slug=busy' + q, { method: 'POST', headers: { 'x-dshpw-user': 'alice' } })
+    const route = routeTable({ agents: live, base: SHARED }).find((r) => r.path === '/api/deep-projects/delete')
+    const res = await dispatch(request, route, SHARED)
+    return { status: res.status, data: await res.json() }
+  }
+  const r1 = await del('')
+  check('7b delete with live chat -> 409 inUse', r1.status === 409 && r1.data.code === 'inUse' && r1.data.chats === 1, JSON.stringify(r1))
+  check('7b project survived', await exists(join(aliceRoot, 'busy')))
+  const r2 = await del('&force=1')
+  check('7b force=1 deletes', r2.status === 200 && !(await exists(join(aliceRoot, 'busy'))), JSON.stringify(r2))
+  const big = await alice.post('/api/deep-projects/instructions?slug=p', { text: 'x'.repeat(33 * 1024) })
+  eq('7b 33 KB instructions -> 413', big.status, 413)
+  const okk = await alice.post('/api/deep-projects/instructions?slug=p', { text: 'x'.repeat(31 * 1024) })
+  eq('7b 31 KB instructions -> 200', okk.status, 200)
+}
 
 // 8. unscoped mode ------------------------------------------------------------------
 delete process.env.DSH_PROJECTS_USER_ROOT
