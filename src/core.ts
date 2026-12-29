@@ -576,7 +576,7 @@ export async function searchKnowledge(
 ) {
   assertSlug(slug)
   if (!(await listProjects(root)).some(r => r.slug === slug)) throw new Error('no such project')
-  if (!/[\p{L}\p{N}]{2,}/u.test(query)) throw new Error('empty query')
+  if (!/[\p{L}\p{N}]{2,}|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(query)) throw new Error('empty query')
   const prev = searchQueues.get(root) ?? Promise.resolve()
   const job = prev.catch(() => {}).then(async () => {
     // the index counts against the quota: it may grow only into the headroom left (past that it is not saved)
