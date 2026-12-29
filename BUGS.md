@@ -172,3 +172,12 @@ Adopted folders get `createdAt` from the folder's birthtime/mtime (stable).
 and stale `.index` PDF caches. `rootLocks` entries are deleted when settled.
 `pruneChatProjects` ignores an empty list and keeps assignments <24 h old.
 `setGoal`/`appendNote`/`setNotes` strip the goal marker strings. Tests in `test-core.mjs`.
+
+## 2026-12-29 — Segment 5 (search index + worker)
+`searchKnowledge` no longer re-reads/tokenises every file per query on the main
+thread. Per-project incremental index `<slug>/.index/search.v1.json` (size+mtime
+keyed), built and scored in a worker (`src/search.ts`, `src/search-worker.ts`,
+extra esbuild entry `lib/search-worker.js`), 60 s timeout, one job at a time per
+root. Chunks now ~1000 chars with 200 overlap, cut at whitespace. `skipped` is
+`{count, examples}`; `pdftotext` maxBuffer 64 MB. Result gains `reindexed`.
+Tests: `scripts/test-search.mjs`. ✅ FIXED

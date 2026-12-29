@@ -91,7 +91,7 @@ dsh already loads `AGENTS.md` and `AGENTS.local.md` from a chat's working folder
 
 The memory file tells agents to keep it current, so they record new facts without being asked.
 
-**Using uploaded files:** project files are not pasted into the prompt. Chats in the project run in its folder, so agents read them with their normal file and shell tools (for example python or duckdb on a big export), or find passages with `projects_search_knowledge`. Search is keyword based, covers md, txt, html and PDFs with a text layer (`pdftotext` is needed for PDFs), and skips data files like csv or json. No embeddings, OCR, pptx or docx yet.
+**Using uploaded files:** project files are not pasted into the prompt. Chats in the project run in its folder, so agents read them with their normal file and shell tools (for example python or duckdb on a big export), or find passages with `projects_search_knowledge`. Search is keyword based, covers md, txt, html and PDFs with a text layer (`pdftotext` is needed for PDFs), and skips data files like csv or json. The index is built in a background thread and updated only for changed files; PDFs whose text exceeds 64 MB are skipped. No embeddings, OCR, pptx or docx yet.
 
 ## Install
 

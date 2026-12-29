@@ -32,6 +32,17 @@ await build({
   logLevel: 'silent',
 })
 
+// --- search worker: separate ESM entry, loaded via new URL('./search-worker.js', import.meta.url)
+await build({
+  entryPoints: [join(root, 'src/search-worker.ts')],
+  outfile: join(lib, 'search-worker.js'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node20',
+  logLevel: 'silent',
+})
+
 // --- client half: CJS, browser platform, then banner -------------------
 const clientOut = join(lib, 'client.cjs.tmp')
 await build({
