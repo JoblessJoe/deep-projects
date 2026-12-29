@@ -6,13 +6,14 @@ import { execFile } from 'node:child_process'
 
 const DOC_EXT = new Set(['.md', '.txt', '.rst', '.tex', '.html', '.htm', '.org', '.pdf'])
 const MAX_BYTES = 200 * 1024 * 1024
+const MAX_TEXT = 20 * 1024 * 1024 // extracted text indexed per file; the rest is dropped
 const PDF_MAX_BUFFER = 64 * 1024 * 1024
 const CHUNK = 1000
 const OVERLAP = 200
 
 type Chunk = { n: number; text: string; tf: [string, number][]; len: number }
 type Entry = { path: string; size: number; mtimeMs: number; chunks: Chunk[]; error?: string }
-type Index = { v: 1; files: Entry[] }
+type Index = { v: 2; files: Entry[] }
 export type Hit = { file: string; chunk: number; score: number; text: string }
 export type SearchResult = {
   hits: Hit[]
@@ -20,7 +21,13 @@ export type SearchResult = {
   reindexed: number
 }
 
-export const tokens = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu
+/** Words, plus overlapping character bigrams of every CJK run (no word segmentation: 日本 matches 日本語). */
+export const tokens = (s: string) => {
+  const out = s.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
+  for (const run of s.match(CJK_RUN) ?? []) for (let i = 0; i + 2 <= run.length; i++) { const g = run.slice(i, i + 2); if (g !== run) out.push(g) }
+  return out
+}
 
 async function walk(dir: string, rel = ''): Promise<string[]> {
   const out: string[] = []
@@ -61,7 +68,8 @@ async function indexFile(kdir: string, path: string, size: number, mtimeMs: numb
   const ent: Entry = { path, size, mtimeMs, chunks: [] }
   try {
     const src = join(kdir, path)
-    const text = path.toLowerCase().endsWith('.pdf') ? await pdfText(src) : await readFile(src, 'utf8')
+    let text = path.toLowerCase().endsWith('.pdf') ? await pdfText(src) : await readFile(src, 'utf8')
+    if (text.length > MAX_TEXT) { text = text.slice(0, MAX_TEXT) }
     ent.chunks = chunkText(text).map((t, n) => {
       const tf = new Map<string, number>()
       const tk = tokens(t)
@@ -73,14 +81,14 @@ async function indexFile(kdir: string, path: string, size: number, mtimeMs: numb
 }
 
 /** Refresh <slug>/.index/search.v1.json incrementally, return it plus skip info. */
-async function refresh(root: string, slug: string) {
+async function refresh(root: string, slug: string, maxIndexBytes: number) {
   const kdir = join(root, slug, 'knowledge')
   const idir = join(root, slug, '.index')
   const ipath = join(idir, 'search.v1.json')
   let old = new Map<string, Entry>()
   try {
     const j = JSON.parse(await readFile(ipath, 'utf8')) as Index
-    if (j.v === 1) old = new Map(j.files.map(f => [f.path, f]))
+    if (j.v === 2) old = new Map(j.files.map(f => [f.path, f]))
   } catch { /* none / corrupt: rebuild */ }
   let names: string[] = []
   try { names = await walk(kdir) } catch { /* none */ }
@@ -89,8 +97,10 @@ async function refresh(root: string, slug: string) {
   let reindexed = 0
   const save = async (): Promise<void> => {
     await mkdir(idir, { recursive: true })
+    const data = JSON.stringify({ v: 2, files } satisfies Index)
+    if (Buffer.byteLength(data) > maxIndexBytes) return // over the storage quota: results still come from memory
     const tmp = `${ipath}.${process.pid}.tmp`
-    await writeFile(tmp, JSON.stringify({ v: 1, files } satisfies Index))
+    await writeFile(tmp, data)
     await rename(tmp, ipath)
   }
   for (const f of names) {
@@ -113,9 +123,9 @@ async function refresh(root: string, slug: string) {
   return { files, skipped, reindexed }
 }
 
-export async function search(root: string, slug: string, query: string, limit = 5): Promise<SearchResult> {
+export async function search(root: string, slug: string, query: string, limit = 5, maxIndexBytes = Infinity): Promise<SearchResult> {
   const q = [...new Set(tokens(query))]
-  const { files, skipped, reindexed } = await refresh(root, slug)
+  const { files, skipped, reindexed } = await refresh(root, slug, maxIndexBytes)
   const all = files.flatMap(f => f.chunks.map(c => ({ file: f.path, c, tf: new Map(c.tf) })))
   const N = all.length || 1
   const avg = all.reduce((a, x) => a + x.c.len, 0) / N || 1

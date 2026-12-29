@@ -178,7 +178,7 @@ A request body or piece over `DSH_PROJECTS_MAX_PIECE_BYTES` answers 400 `badBody
 
 ## Operating multi-user
 
-- **Logs:** `~/.dsh/logs/deep-projects.log` (errors) and `~/.dsh/logs/deep-projects-audit.log` (one JSON line per successful write: `ts, user, via, action, slug, detail`; names and sizes only, never file or memory text). Both rotate to `.1` at 1 MB.
+- **Logs:** `~/.dsh/logs/deep-projects.log` (errors) and one audit file per user, `~/.dsh/logs/deep-projects-audit.<name>.log` (the owner's is `deep-projects-audit.owner.log`). Each line is JSON, one per successful write: `ts, user, via, action, slug, detail` (`user` is `owner` or `sub:<name>`; names and sizes only, never file or memory text). Every file rotates to `.1` at 1 MB on its own, so one user's activity never pushes another's history out.
 - **Removing a user:** From a source checkout (the script is not in the npm package): `DSH_PROJECTS_USER_ROOT=/srv/users node scripts/purge-user.mjs <name>` shows size and project count (dry-run). Add `--apply` to move the folder to `<userRoot>/.trash/<name>-<timestamp>`; nothing is deleted.
 - **Ownership:** all user data is owned by the OS user running dsh; separation between users is enforced by the plugin, not the file system.
 - **Paths:** `/list` and `/detail` return absolute server paths (the client needs them for chat folders).

@@ -129,4 +129,141 @@ await test('blank sub-user header is rejected, delete goes to .trash, symlinked 
   clear(); await rm(base, { recursive: true, force: true })
 })
 
+
+// ---- small server-side fixes (mu-small-fixes) ----
+const route = (root, name) => m.buildRoutes(root).find(x => x.path === '/api/deep-projects/' + name)
+const call = async (root, name, qs = '', body, headers = {}) => {
+  const req = new Request(`http://x/api/deep-projects/${name}?${qs}`, { method: 'POST', headers, body: body === undefined ? undefined : typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body) })
+  const res = await m.dispatch(req, route(root, name), root)
+  return { status: res.status, data: await res.json() }
+}
+const noTmp = async (root) => (await readdir(kd(root))).filter(f => f.startsWith('.upload-') || f.startsWith('.part-'))
+
+await test('parallel uploads cannot overshoot the quota', async () => {
+  const root = await fresh()
+  env({ DSH_PROJECTS_QUOTA_BYTES: 50_000 })
+  const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => post(root, `slug=p&name=q${i}.bin`, new Uint8Array(20_000))))
+  const ok = rs.filter(r => r.status === 200).length
+  assert.ok(ok >= 1 && ok <= 2, 'accepted ' + ok + ' ' + JSON.stringify(rs.map(r => r.status)))
+  assert.ok(rs.every(r => r.status === 200 || r.status === 413))
+  assert.deepEqual(await noTmp(root), [])
+  clear(); await rm(root, { recursive: true, force: true })
+})
+
+await test('parallel pieces of two files count each other against the quota', async () => {
+  const root = await fresh()
+  env({ DSH_PROJECTS_QUOTA_BYTES: 100_000 })
+  const q = (n) => `slug=p&name=${n}&chunk=30000&total=60000&v=1`
+  const a = await post(root, q('a.bin') + '&idx=0', new Uint8Array(30000))
+  const b = await post(root, q('b.bin') + '&idx=0', new Uint8Array(30000))
+  assert.equal(a.status, 200)
+  assert.equal(b.status, 413, 'second file would not fit next to the reserved rest of the first: ' + JSON.stringify(b))
+  clear(); await rm(root, { recursive: true, force: true })
+})
+
+await test('whole-file upload without content-length honours MAX_FILE_BYTES and the quota', async () => {
+  const root = await fresh()
+  const stream = (n) => new ReadableStream({ start(c) { c.enqueue(new Uint8Array(n)); c.close() } })
+  const send = (qs, n) => m.dispatch(new Request('http://x/api/deep-projects/knowledge-upload?' + qs, { method: 'POST', body: stream(n), duplex: 'half' }), route(root, 'knowledge-upload'), root)
+  env({ DSH_PROJECTS_MAX_FILE_BYTES: 1000 })
+  const r1 = await send('slug=p&name=big.bin', 5000)
+  assert.equal(r1.status, 413)
+  assert.deepEqual(await noTmp(root), [])
+  assert.ok(!(await readdir(kd(root))).includes('big.bin'))
+  clear(); env({ DSH_PROJECTS_QUOTA_BYTES: 3000 })
+  assert.equal((await send('slug=p&name=big2.bin', 5000)).status, 413)
+  // offset mode with no content-length is metered too
+  assert.equal((await send('slug=p&name=big3.bin&offset=0&total=5000', 5000)).status, 413)
+  clear(); await rm(root, { recursive: true, force: true })
+})
+
+await test('create/rename: non-string name is 400; unslugifiable names get a stable hash slug', async () => {
+  const root = await fresh()
+  for (const name of [5, null, {}, ['x']]) assert.equal((await call(root, 'create', '', { name })).status, 400)
+  assert.equal((await call(root, 'create', '', { name: 'ok', description: 5 })).status, 400)
+  assert.equal((await call(root, 'rename', 'slug=p', { name: 7 })).status, 400)
+  const a = await call(root, 'create', '', { name: '日本語' })
+  assert.equal(a.status, 200, JSON.stringify(a))
+  assert.match(a.data.project.slug, /^p-[0-9a-f]{8}$/)
+  assert.equal(a.data.project.name, '日本語')
+  const b = await call(root, 'create', '', { name: '!!!' })
+  assert.equal(b.status, 200)
+  const c = await call(root, 'create', '', { name: '日本語' })
+  assert.notEqual(c.data.project.slug, a.data.project.slug, 'duplicate gets a suffix')
+  assert.equal(m.slugify('Café Ünï'), 'Cafe-Uni')
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('JSON bodies are capped (413 bodyTooLarge); instructions and prune keep their own caps', async () => {
+  const root = await fresh()
+  const big = { text: 'x'.repeat(100_000) }
+  const r = await call(root, 'note', 'slug=p', big)
+  assert.equal(r.status, 413); assert.equal(r.data.code, 'bodyTooLarge')
+  // content-length lying/absent: the bytes actually read are counted
+  const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify(big))); c.close() } })
+  const res = await m.dispatch(new Request('http://x/api/deep-projects/note?slug=p', { method: 'POST', body: stream, duplex: 'half' }), route(root, 'note'), root)
+  assert.equal(res.status, 413)
+  assert.equal((await call(root, 'instructions', 'slug=p', { text: 'y'.repeat(30_000) })).status, 200)
+  assert.equal((await call(root, 'assignments-prune', '', { live: Array.from({ length: 20000 }, (_, i) => 'session-' + i) })).status, 200)
+  assert.equal((await call(root, 'create', '', { name: 'x'.repeat(70_000) })).status, 413)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('projects_update validates everything first; unchanged goal/notes take no .history snapshot', async () => {
+  const root = await fresh()
+  const t = Object.fromEntries(m.buildTools(() => root).map(x => [x.name, x.execute]))
+  await assert.rejects(t.projects_update({ slug: 'p', name: 'NewName', instructions: 'z'.repeat(40_000) }), /too large/)
+  assert.equal((await m.getProject(root, 'p')).name, 'p', 'name not applied')
+  await assert.rejects(t.projects_update({ slug: 'p', description: 'd', goal: 'g'.repeat(3000) }), /goal too long/)
+  assert.equal((await m.getProject(root, 'p')).description, undefined)
+  await assert.rejects(t.projects_update({ slug: 'p', name: 'x'.repeat(61) }), /name/)
+  await m.setGoal(root, 'p', 'G1'); await m.setNotes(root, 'p', '- a')
+  const hist = async () => (await readdir(join(root, 'p', '.history')).catch(() => [])).length
+  const h0 = await hist()
+  for (let i = 0; i < 12; i++) { await m.setGoal(root, 'p', 'G1'); await m.setNotes(root, 'p', '- a') }
+  assert.equal(await hist(), h0, 'no snapshots for identical content')
+  await m.setGoal(root, 'p', 'G2')
+  assert.equal(await hist(), h0 + 1)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('knowledge-delete accepts nested folder-upload names, rejects traversal', async () => {
+  const root = await fresh()
+  assert.equal((await post(root, 'slug=p&name=dir/sub/a.md', 'hi')).status, 200)
+  assert.equal((await post(root, 'slug=p&name=dir/b.md', 'hi')).status, 200)
+  for (const bad of ['../x', 'dir/../../x', 'dir/.hidden', 'a\\b', '.x', 'dir//a.md', '/etc']) {
+    assert.equal((await call(root, 'knowledge-delete', 'slug=p&name=' + encodeURIComponent(bad))).status, 400, bad)
+  }
+  assert.equal((await call(root, 'knowledge-delete', 'slug=p&name=dir/sub/a.md')).status, 200)
+  assert.deepEqual(await readdir(join(kd(root), 'dir')).then(x => x.sort()), ['b.md', 'sub'])
+  await m.deleteKnowledge(root, 'p', 'dir/b.md')
+  assert.deepEqual(await readdir(join(kd(root), 'dir')), ['sub'])
+  await assert.rejects(m.deleteKnowledge(root, 'p', 'dir/../../AGENTS.md'), /invalid/)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('stale activeParts are pruned on upload calls, not only on /uploads', async () => {
+  const root = await fresh()
+  const { activeParts, pruneParts } = await import('../lib/index.js').then(x => x)
+  assert.equal(typeof pruneParts, 'function')
+  activeParts.set('stale', { slug: 'p', name: 'n', got: 1, n: 2, total: 2, chunk: 1, at: Date.now() - 200_000, root })
+  await post(root, 'slug=p&name=n.bin&chunk=10&total=10&v=1&status=1')
+  assert.ok(!activeParts.has('stale'))
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('handleMove out of a project: scoped user lands in their own folder', async () => {
+  clear()
+  const base = await mkdtemp(join(tmpdir(), 'dp-mv-'))
+  env({ DSH_PROJECTS_USER_ROOT: join(base, 'users') })
+  const uroot = join(base, 'users', 'alice', 'projects')
+  await m.createProject(uroot, 'p', '')
+  let got
+  const ctx = { agents: { get: () => ({ session: { header: { cwd: join(uroot, 'p') } }, runMaintenance: async (f) => f() }) }, workingDirectory: { defaultDirectory: '/global/default', set: async (_a, t) => (got = t) } }
+  const res = await m.handleMove(ctx, new Request('http://x/move', { method: 'POST', headers: { 'x-dshpw-user': 'alice' }, body: JSON.stringify({ sessionId: 's1', slug: null }) }), join(base, 'shared'))
+  assert.equal(res.status, 200, JSON.stringify(await res.clone().json()))
+  assert.equal(got, join(base, 'users', 'alice'))
+  clear(); await rm(base, { recursive: true, force: true })
+})
+
 console.log(process.exitCode ? 'REVIEW-FIX TESTS: FAILURES' : `ALL ${n} REVIEW-FIX TESTS PASSED`)

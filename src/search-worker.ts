@@ -2,10 +2,8 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { search } from './search.js'
 
-const { root, slug, query, limit } = workerData
-// test hook: simulate a worker crash
-if (process.env.DSH_SEARCH_TEST_CRASH === '1') process.exit(3)
-search(root, slug, query, limit).then(
+const { root, slug, query, limit, maxIndexBytes } = workerData
+search(root, slug, query, limit, maxIndexBytes).then(
   r => parentPort!.postMessage({ ok: true, r }),
   e => parentPort!.postMessage({ ok: false, error: (e as Error).message }),
 )

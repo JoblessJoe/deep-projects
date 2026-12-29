@@ -1,14 +1,14 @@
 // Route table (exact path + methods) and the per-request wrapper.
 import { QuotaError, quotaResponse, usageInfo } from './quota.js'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import {
   listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
-  setChatProject, listChatProjects, pruneChatProjects, gcRootLazy, INSTRUCTIONS_MAX, instructionsTooLarge,
+  setChatProject, listChatProjects, pruneChatProjects, gcRootLazy, INSTRUCTIONS_MAX, instructionsTooLarge, validKnowledgeName,
 } from './core.js'
-import { json, fail, parse } from './http.js'
-import { activeParts, knowledgeUpload } from './uploads.js'
+import { json, fail, parse, readJson, BodyTooLargeError } from './http.js'
+import { activeParts, knowledgeUpload, pruneParts } from './uploads.js'
 import { auditRoute, peekBody } from './audit.js'
 import { sharingOn, userOfRoot, resolveShared, sharedWithMe, readMembers, setMember, NotSharedError } from './share.js'
 import { InvalidUserError, rootForRequest, rootForCwd, liveCwds, chatsInProject } from './scope.js'
@@ -52,9 +52,12 @@ export function routeTable(deps: Deps): Route[] {
     {
       path: '/api/deep-projects/create', methods: ['POST'],
       handle: async (request, root) => {
-        let body: { name?: string; description?: string } = {}
-        try { body = await request.json() } catch { /* fall through */ }
-        const name = (body.name ?? '').trim()
+        let body: { name?: unknown; description?: unknown } = {}
+        body = await readJson(request)
+        if (typeof body.name !== 'string' || (body.description !== undefined && typeof body.description !== 'string')) {
+          return json({ ok: false, code: 'badName', error: 'name and description must be strings' }, 400)
+        }
+        const name = body.name.trim()
         if (!name || name.length > 60) {
           return json({ ok: false, code: 'badName', error: 'name required (1-60 chars)' }, 400)
         }
@@ -85,8 +88,11 @@ export function routeTable(deps: Deps): Route[] {
       handle: async (request, root) => {
         const bad = guard(request)
         if (bad) return bad
-        let body: { name?: string; description?: string; goal?: string } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        let body: { name?: string; description?: unknown; goal?: unknown } = {}
+        body = await readJson(request)
+        if (body.name !== undefined && typeof body.name !== 'string') {
+          return json({ ok: false, code: 'badName', error: 'name must be a string' }, 400)
+        }
         const name = body.name === undefined ? undefined : body.name.trim()
         if (name !== undefined && (!name || name.length > 60)) {
           return json({ ok: false, code: 'badName', error: 'name required (1-60 chars)' }, 400)
@@ -114,7 +120,7 @@ export function routeTable(deps: Deps): Route[] {
         const bad = guard(request)
         if (bad) return bad
         let body: { starred?: boolean } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        body = await readJson(request)
         try {
           const project = await setStarred(root, parse(request).get('slug')!, !!body.starred)
           if (!project) return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
@@ -130,7 +136,7 @@ export function routeTable(deps: Deps): Route[] {
         const bad = guard(request)
         if (bad) return bad
         let body: { archived?: boolean } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        body = await readJson(request)
         const project = await setArchived(root, parse(request).get('slug')!, !!body.archived)
         if (!project) return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
         return json({ ok: true, project })
@@ -141,12 +147,11 @@ export function routeTable(deps: Deps): Route[] {
       handle: async (request, root) => {
         const bad = guard(request)
         if (bad) return bad
-        const declared = Number(request.headers.get('content-length') ?? '')
-        if (declared > INSTRUCTIONS_MAX * 4) {
-          return json({ ok: false, code: 'bodyTooLarge', error: instructionsTooLarge() }, 413)
-        }
         let body: { text?: string } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        try { body = await readJson(request, INSTRUCTIONS_MAX * 4) } catch (e) {
+          if (e instanceof BodyTooLargeError) return json({ ok: false, code: 'bodyTooLarge', error: instructionsTooLarge() }, 413)
+          throw e
+        }
         if (typeof body.text !== 'string') {
           return json({ ok: false, code: 'badText', error: 'text required' }, 400)
         }
@@ -173,7 +178,7 @@ export function routeTable(deps: Deps): Route[] {
         if (!(await getProject(root, slug))) return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
         if (request.method === 'GET') return json({ ok: true, members: await readMembers(root, slug) })
         let body: { user?: unknown; role?: unknown } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        body = await readJson(request)
         if (typeof body.user !== 'string' || (body.role !== 'read' && body.role !== null)) {
           return json({ ok: false, code: 'badBody', error: "user and role ('read' or null) required" }, 400)
         }
@@ -204,8 +209,7 @@ export function routeTable(deps: Deps): Route[] {
       // Only uploads into this route's (per-user) root — the dock never shows another user's.
       path: '/api/deep-projects/uploads', methods: ['GET'],
       handle: async (_request, root) => {
-        const now = Date.now()
-        for (const [k, v] of activeParts) if (now - v.at > 90_000) activeParts.delete(k)
+        pruneParts()
         return json({ ok: true, uploads: [...activeParts.values()].filter((u) => u.root === root) })
       },
     },
@@ -228,7 +232,7 @@ export function routeTable(deps: Deps): Route[] {
         const slug = parse(request).get('slug')!
         if (request.method === 'POST') {
           let body: { text?: string } = {}
-          try { body = await request.json() } catch { /* fall through */ }
+          body = await readJson(request)
           if (typeof body.text !== 'string') return json({ ok: false, code: 'badText', error: 'text required' }, 400)
           try {
             return json({ ok: true, notes: await setNotes(root, slug, body.text) })
@@ -249,7 +253,7 @@ export function routeTable(deps: Deps): Route[] {
         const bad = guard(request)
         if (bad) return bad
         let body: { text?: string } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        body = await readJson(request)
         if (typeof body.text !== 'string' || !body.text.trim()) {
           return json({ ok: false, code: 'badText', error: 'text required' }, 400)
         }
@@ -275,7 +279,7 @@ export function routeTable(deps: Deps): Route[] {
       path: '/api/deep-projects/assignments-prune', methods: ['POST'],
       handle: async (request, root) => {
         let body: { live?: unknown } = {}
-        try { body = await request.json() } catch { /* fall through */ }
+        body = await readJson(request, 1024 * 1024)
         if (!Array.isArray(body.live) || body.live.some(id => typeof id !== 'string' || !id)) {
           return json({ ok: false, code: 'badBody', error: 'live: array of session ids required' }, 400)
         }
@@ -289,7 +293,7 @@ export function routeTable(deps: Deps): Route[] {
         const bad = guard(request)
         if (bad) return bad
         const name = parse(request).get('name') ?? ''
-        if (!name || name.includes('/') || name.includes('\\') || name.startsWith('.')) {
+        if (!validKnowledgeName(name)) {
           return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
         }
         try {
@@ -312,7 +316,7 @@ export function routeTable(deps: Deps): Route[] {
 /** POST /api/deep-projects/move — exported so tests can drive it with a fake ctx. */
 export async function handleMove(ctx: any, request: Request, root: string): Promise<Response> {
   let body: { sessionId?: string; slug?: string | null } = {}
-  try { body = await request.json() } catch { /* fall through */ }
+  body = await readJson(request)
   const agent = typeof body.sessionId === 'string' ? ctx.agents?.get(body.sessionId) : undefined
   if (!agent) return json({ ok: false, code: 'notLoaded', error: 'chat is not loaded' }, 409)
   let reqRoot: string
@@ -328,7 +332,8 @@ export async function handleMove(ctx: any, request: Request, root: string): Prom
   } else {
     const original: string | undefined = agent.session.header?.cwd
     const inProjects = !original || original === reqRoot || original.startsWith(reqRoot + '/')
-    target = inProjects ? ctx.workingDirectory.defaultDirectory : original
+    // out of the project: a scoped user lands in their own folder, never the global default dir
+    target = inProjects ? (reqRoot !== root ? dirname(reqRoot) : ctx.workingDirectory.defaultDirectory) : original
   }
   try {
     let cwd = ''
@@ -373,6 +378,7 @@ export async function dispatch(request: Request, route: Route, root: string): Pr
     await auditRoute(request, res, peek)
     return res
   } catch (error) {
+    if (error instanceof BodyTooLargeError) return json({ ok: false, code: 'bodyTooLarge', error: 'request body too large' }, 413)
     // A malformed sub-user header is a client error (403), not a server error.
     if (error instanceof InvalidUserError) {
       return json({ ok: false, code: 'forbidden', error: 'invalid user' }, 403)

@@ -5,10 +5,16 @@ import { join, dirname, basename } from 'node:path'
 import { appendRotating } from './http.js'
 import { USER_NAME_RE, userRoot } from './scope.js'
 
-const auditFile = () => join(homedir(), '.dsh', 'logs', 'deep-projects-audit.log')
+// One file per user (`deep-projects-audit.<name|owner>.log`, 1 MB rotation each), so one user's
+// activity can never rotate another's history away. `user` is a validated sub-user name or 'owner';
+// the log line labels sub-users `sub:<name>`.
+const auditFile = (user: string) => join(homedir(), '.dsh', 'logs', `deep-projects-audit.${user === 'owner' || !USER_NAME_RE.test(user) ? 'owner' : user}.log`)
 
 export function audit(user: string, via: 'route' | 'tool', action: string, slug: string | null, detail: Record<string, unknown> = {}): void {
-  try { appendRotating(auditFile(), JSON.stringify({ ts: new Date().toISOString(), user, via, action, slug, detail }) + '\n') } catch { /* auditing must not break the request */ }
+  try {
+    const label = user === 'owner' ? 'owner' : `sub:${user}`
+    appendRotating(auditFile(user), JSON.stringify({ ts: new Date().toISOString(), user: label, via, action, slug, detail }) + '\n')
+  } catch { /* auditing must not break the request */ }
 }
 
 /** User for a tool call, from its resolved root (<userRoot>/<name>/projects). */

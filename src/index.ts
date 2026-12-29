@@ -25,6 +25,7 @@ export * from './core.js'
 export { InvalidUserError, USER_NAME_RE, rootForRequest, rootForCwd } from './scope.js'
 export { buildRoutes, routeTable, dispatch, handleMove } from './routes.js'
 export { buildTools } from './tools.js'
+export { activeParts, pruneParts } from './uploads.js'
 
 export const inject = ['connection', 'agents', 'workingDirectory']
 

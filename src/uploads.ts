@@ -5,9 +5,9 @@ import { randomUUID, createHash } from 'node:crypto'
 import { open, readFile, writeFile, rename, rm, stat, truncate } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
-import { listProjects } from './core.js'
+import { listProjects, validKnowledgeName } from './core.js'
 import { json, fail, parse } from './http.js'
-import { QuotaError, quotaResponse, limits, checkQuota, checkFileSize, capStream, invalidateUsage } from './quota.js'
+import { QuotaError, quotaResponse, limits, checkQuota, checkFileSize, capStream, invalidateUsage, reserve, release, meterStream } from './quota.js'
 
 // --- piece upload (parallel, out of order, resumable) -----------------------
 // A big file arrives as fixed-size pieces (?idx=) written at idx*chunk into a
@@ -29,6 +29,12 @@ export function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 // `root` scopes the dock: per-user scoping must never show one user's uploads to another.
 export const activeParts = new Map<string, { slug: string; name: string; got: number; n: number; total: number; chunk: number; at: number; root: string }>()
 
+/** Drop dock entries that got no data for 90 s (abandoned uploads). Called on every upload call and on /uploads. */
+export function pruneParts(): void {
+  const now = Date.now()
+  for (const [k, v] of activeParts) if (now - v.at > 90_000) activeParts.delete(k)
+}
+
 const part0 = (dest: string) => join(dirname(dest), `.parts-${basename(dest)}`)
 type PartMap = { total: number; chunk: number; v: string; got: number[] }
 
@@ -46,11 +52,11 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
   // status / finish-only calls add no bytes (a retried finish must not be charged twice)
   const finishOnly = q.get('finish') !== null && q.get('idx') === null
   if (!finishOnly) checkFileSize(total)
-  if (q.get('idx') !== null) {
-    await checkQuota(root, total - (await stat(part0(dest)).then(s => s.size, () => 0)))
-  }
-  const n = Math.ceil(total / chunk)
+  pruneParts()
   const part = part0(dest)
+  // hold the not-yet-written rest of the file against the quota (other uploads see it); expires if abandoned
+  if (q.get('idx') !== null) await reserve(root, part, Math.max(0, total - await stat(part).then(s => s.size, () => 0)), true)
+  const n = Math.ceil(total / chunk)
   const mapFile = part + '.json'
   // valid map or a fresh one (stale data from a different file is dropped); call inside the lock
   const ensure = async (): Promise<PartMap> => {
@@ -104,6 +110,7 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
       await truncate(part, total)
       await rename(part, dest)
       await rm(mapFile, { force: true })
+      release(root, part)
       return null
     })
     if (early) return early
@@ -142,7 +149,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
     // name may be a relative path (folder upload): every segment must be a plain name
     const name = (parse(request).get('name') ?? '').trim()
     const parts = name.split('/')
-    if (!name || name.includes('\\') || parts.some(x => !x || x.startsWith('.'))) {
+    if (!validKnowledgeName(name)) {
       return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
     }
     if (!(await listProjects(root)).some(r => r.slug === parse(request).get('slug'))) {
@@ -164,6 +171,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
     const chunked = q.get('offset') !== null
     const offset = Number(q.get('offset') ?? 0)
     const total = Number(q.get('total') ?? 0)
+    const key = randomUUID()
     const tmp = chunked
       ? join(dirname(dest), `.part-${createHash('sha1').update(name).digest('hex').slice(0, 10)}-${parts[parts.length - 1]}`)
       : join(dirname(dest), `.upload-${randomUUID()}`)
@@ -173,7 +181,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
       if (lim.pieceBytes && declared > lim.pieceBytes) return json({ ok: false, code: 'badBody', error: `body too large (max ${lim.pieceBytes})` }, 400)
       if (chunked) checkFileSize(total)
       checkFileSize(chunked ? offset + declared : declared)
-      await checkQuota(root, declared)
+      await reserve(root, key, declared)
       if (chunked) {
         if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(total) || total < 0) {
           return json({ ok: false, code: 'badBody', error: 'bad offset/total' }, 400)
@@ -181,11 +189,14 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
         const have = offset === 0 ? 0 : await stat(tmp).then(st => st.size, () => -1)
         if (have !== offset) return json({ ok: false, code: 'offsetMismatch', size: Math.max(have, 0), error: 'offset mismatch' }, 409)
       }
-      await pipeline(Readable.fromWeb(request.body as any), capStream(lim.pieceBytes, 'body'), createWriteStream(tmp, { flags: chunked && offset > 0 ? 'a' : 'w' }))
+      await pipeline(Readable.fromWeb(request.body as any), meterStream(root, key, chunked ? offset : 0, declared), capStream(lim.pieceBytes, 'body'), createWriteStream(tmp, { flags: chunked && offset > 0 ? 'a' : 'w' }))
+      invalidateUsage(root); release(root, key)
       if (chunked) {
         const size = (await stat(tmp)).size
         if (size < total) return json({ ok: true, name, done: false, size })
       }
+      // the body may have been bigger than declared / another upload may have raced: re-measure, drop if over
+      try { await checkQuota(root, 0) } catch (e) { await rm(tmp, { force: true }); throw e }
       await rename(tmp, dest)
       // zip: unpack next to itself into <name>/ and drop the archive, so agents and search see real files
       if (/\.zip$/i.test(dest)) await unpackZip(dest, root)
@@ -194,7 +205,9 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
       if (!chunked) await rm(tmp, { force: true })
       if (error instanceof QuotaError) return quotaResponse(error)
       return fail(request, error, 'uploadFailed', 500)
+    } finally {
+      release(root, key)
+      invalidateUsage(root)
     }
-    invalidateUsage(root)
     return json({ ok: true, name, done: true })
 }

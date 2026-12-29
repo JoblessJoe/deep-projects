@@ -14,7 +14,8 @@ import {
 } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { checkQuota, checkFileSize, checkProjectCount, invalidateUsage } from './quota.js'
+import { createHash } from 'node:crypto'
+import { checkQuota, checkFileSize, checkProjectCount, invalidateUsage, rootUsage, limits } from './quota.js'
 
 export type ProjectRecord = {
   slug: string
@@ -115,7 +116,9 @@ wrong or stale lines with projects_set_memory. One bullet per memory. -->
 `
 const GOAL_OPEN = '## Project goal\n<!-- dsh-projects:goal -->\n'
 const GOAL_CLOSE = '\n<!-- /dsh-projects:goal -->\n'
-const GOAL_MAX = 2000
+export const GOAL_MAX = 2000
+export const NAME_MAX = 60
+export const DESCRIPTION_MAX = 500
 /** User text must not carry the goal-block markers (they'd corrupt parseMemory). */
 const stripMarkers = (t: string) => t.replaceAll('<!-- dsh-projects:goal -->', '').replaceAll('<!-- /dsh-projects:goal -->', '')
 
@@ -157,10 +160,17 @@ async function readMemory(root: string, slug: string): Promise<{ path: string; g
   return { path, ...parseMemory(text) }
 }
 
-async function writeMemory(path: string, goal: string, body: string): Promise<void> {
-  await writeFile(path, MEMORY_HEADER
+/** Write the memory file; with `snap` a .history copy is taken first, but only when the content changes
+ *  (an unchanged write must not push real versions out of the 10 kept). */
+async function writeMemory(path: string, goal: string, body: string, snap?: { root: string; slug: string }): Promise<void> {
+  const next = MEMORY_HEADER
     + (goal ? '\n' + GOAL_OPEN + goal + GOAL_CLOSE : '')
-    + (body ? '\n' + body + '\n' : ''))
+    + (body ? '\n' + body + '\n' : '')
+  if (snap) {
+    if (await readFile(path, 'utf8').catch(() => null) === next) return
+    await snapshotFile(snap.root, snap.slug, MEMORY_NAME)
+  }
+  await writeFile(path, next)
 }
 
 /** Read the project memory (header and goal stripped; '' when absent). */
@@ -169,20 +179,18 @@ export async function readNotes(root: string, slug: string): Promise<string> {
 }
 
 /** Unlocked body replacement; callers that read-then-write must hold withRootLock. */
-async function setNotesUnlocked(root: string, slug: string, text: string): Promise<string> {
+async function setNotesUnlocked(root: string, slug: string, text: string, snap = false): Promise<string> {
   const { path, goal } = await readMemory(root, slug)
   const body = stripMarkers(parseMemory(text).body).trim()
   if (body.length > MEMORY_MAX) throw new Error(`memory too long (max ${MEMORY_MAX} chars)`)
-  await writeMemory(path, goal, body)
+  await writeMemory(path, goal, body, snap ? { root, slug } : undefined)
   return body ? body + '\n' : ''
 }
 
 /** Replace the whole memory body (header and goal are kept). Returns the body. */
 export async function setNotes(root: string, slug: string, text: string): Promise<string> {
   return withRootLock(root, async () => {
-    await readMemory(root, slug) // validates slug/project before touching .history
-    await snapshotFile(root, slug, MEMORY_NAME)
-    return setNotesUnlocked(root, slug, text)
+    return setNotesUnlocked(root, slug, text, true)
   })
 }
 
@@ -197,8 +205,7 @@ export async function setGoal(root: string, slug: string, text: string): Promise
     const { path, body } = await readMemory(root, slug)
     const goal = stripMarkers(text).trim()
     if (goal.length > GOAL_MAX) throw new Error(`goal too long (max ${GOAL_MAX} chars)`)
-    await snapshotFile(root, slug, MEMORY_NAME)
-    await writeMemory(path, goal, body.trim())
+    await writeMemory(path, goal, body.trim(), { root, slug })
     return goal
   })
 }
@@ -215,14 +222,17 @@ export async function appendNote(root: string, slug: string, text: string, sourc
   })
 }
 
+/** URL-safe slug: accents folded (Café -> Cafe), everything else non-alphanumeric becomes '-'.
+ *  A name with nothing left (CJK-only, punctuation-only) gets a stable `p-<8 hex of sha1(name)>`. */
 export function slugify(name: string): string {
+  if (!name.trim()) throw new Error('invalid name')
   const s = name
     .trim()
+    .normalize('NFD').replace(/\p{M}/gu, '')
     .replace(/[^A-Za-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60)
-  if (!s) throw new Error('invalid name')
-  return s
+  return s || 'p-' + createHash('sha1').update(name.trim()).digest('hex').slice(0, 8)
 }
 
 function statePath(root: string) { return join(root, STATE_NAME) }
@@ -385,6 +395,7 @@ export type CreateResult = { slug: string; name: string; description: string; cr
 export async function createProject(
   root: string, name: string, description: string,
 ): Promise<CreateResult> {
+  if (typeof name !== 'string' || typeof description !== 'string') throw new Error('name and description must be strings')
   if (description.length > 500) throw new Error('description too long (max 500)')
   return withRootLock(root, async () => {
     const state = await loadFullState(root)
@@ -472,6 +483,7 @@ export async function renameProject(
     const rec = state.records.find(r => r.slug === slug)
     if (!rec) throw new Error('no such project')
     if (patch.name !== undefined) {
+      if (typeof patch.name !== 'string') throw new Error('name must be a string')
       const name = patch.name.trim()
       if (!name || name.length > 60) throw new Error('name must be 1-60 chars')
       rec.name = name
@@ -509,17 +521,20 @@ export async function importKnowledge(
   return name
 }
 
+/** A knowledge file name: plain, or a relative path from a folder upload. Every segment is a plain
+ *  name (not empty, no leading dot so no `..`), no backslash, no NUL. */
+export function validKnowledgeName(name: unknown): name is string {
+  return typeof name === 'string' && !!name && !/[\\\0]/.test(name) && name.split('/').every(x => x && !x.startsWith('.'))
+}
+
 export async function deleteKnowledge(
   root: string, slug: string, name: string,
 ): Promise<void> {
   assertSlug(slug)
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
-  // path traversal guard: only plain filenames
-  if (!name || name.includes('/') || name.includes('\\') || name.startsWith('.')) {
-    throw new Error('invalid file name')
-  }
-  await rm(join(root, slug, KNOWLEDGE_DIR, name), { recursive: true, force: true })
+  if (!validKnowledgeName(name)) throw new Error('invalid file name')
+  await rm(join(root, slug, KNOWLEDGE_DIR, ...name.split('/')), { recursive: true, force: true })
   invalidateUsage(root)
 }
 
@@ -535,9 +550,9 @@ export type SearchHit = { file: string; chunk: number; score: number; text: stri
 const SEARCH_TIMEOUT_MS = 60_000
 const searchQueues = new Map<string, Promise<unknown>>() // one worker job at a time per root
 
-function runSearchWorker(root: string, slug: string, query: string, limit: number) {
+function runSearchWorker(root: string, slug: string, query: string, limit: number, maxIndexBytes: number) {
   return new Promise<{ hits: SearchHit[]; skipped: { count: number; examples: string[] }; reindexed: number }>((res, rej) => {
-    const w = new Worker(new URL('./search-worker.js', import.meta.url), { workerData: { root, slug, query, limit } })
+    const w = new Worker(new URL('./search-worker.js', import.meta.url), { workerData: { root, slug, query, limit, maxIndexBytes }, resourceLimits: { maxOldGenerationSizeMb: 512 } })
     const timer = setTimeout(() => { w.terminate(); rej(new Error('search timed out (index still building? retry shortly)')) }, SEARCH_TIMEOUT_MS)
     const done = (f: () => void) => { clearTimeout(timer); f() }
     w.once('message', m => done(() => { w.terminate(); m.ok ? res(m.r) : rej(new Error(m.error)) }))
@@ -553,7 +568,15 @@ export async function searchKnowledge(
   if (!(await listProjects(root)).some(r => r.slug === slug)) throw new Error('no such project')
   if (!/[\p{L}\p{N}]{2,}/u.test(query)) throw new Error('empty query')
   const prev = searchQueues.get(root) ?? Promise.resolve()
-  const job = prev.catch(() => {}).then(() => runSearchWorker(root, slug, query, limit))
+  const job = prev.catch(() => {}).then(async () => {
+    // the index counts against the quota: it may grow only into the headroom left (past that it is not saved)
+    let cap = Infinity
+    if (limits().bytes) {
+      const own = (await stat(join(root, slug, '.index', 'search.v1.json')).catch(() => null))?.size ?? 0
+      cap = own + Math.max(0, limits().bytes - await rootUsage(root))
+    }
+    try { return await runSearchWorker(root, slug, query, limit, cap) } finally { invalidateUsage(root) }
+  })
   searchQueues.set(root, job.catch(() => {}))
   return job
 }

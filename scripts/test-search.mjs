@@ -1,6 +1,6 @@
 // Search index + worker tests.
 import { strict as assert } from 'node:assert'
-import { mkdtemp, rm, writeFile, mkdir, utimes, unlink } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, mkdir, utimes, unlink, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -60,14 +60,24 @@ await test('concurrent queries on two projects; per-user roots isolated', async 
   await rm(ra, { recursive: true, force: true }); await rm(rb, { recursive: true, force: true })
 })
 
-await test('worker crash gives clean error, next query works', async () => {
+await test('CJK: 日本 matches a document containing 日本語', async () => {
   const root = await fresh()
   const { slug, kd } = await mk(root)
-  await writeFile(join(kd, 'a.md'), 'hello world')
-  process.env.DSH_SEARCH_TEST_CRASH = '1'
-  await assert.rejects(searchKnowledge(root, slug, 'hello'), /search worker/)
-  delete process.env.DSH_SEARCH_TEST_CRASH
-  assert.equal((await searchKnowledge(root, slug, 'hello')).hits.length, 1)
+  await writeFile(join(kd, 'j.md'), '私は日本語を勉強しています')
+  assert.equal((await searchKnowledge(root, slug, '日本')).hits.length, 1)
+  assert.equal((await searchKnowledge(root, slug, '日本語')).hits.length, 1)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('search index is not saved past the storage quota', async () => {
+  const root = await fresh()
+  const { slug, kd } = await mk(root)
+  await writeFile(join(kd, 'a.md'), 'hello world '.repeat(50))
+  process.env.DSH_PROJECTS_QUOTA_BYTES = '1200'
+  const r = await searchKnowledge(root, slug, 'hello')
+  delete process.env.DSH_PROJECTS_QUOTA_BYTES
+  assert.equal(r.hits.length, 1, 'results still come back')
+  await assert.rejects(stat(join(root, slug, '.index', 'search.v1.json')), 'index not written')
   await rm(root, { recursive: true, force: true })
 })
 

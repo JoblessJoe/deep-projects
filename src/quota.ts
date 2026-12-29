@@ -24,7 +24,8 @@ export class QuotaError extends Error {
 export const quotaResponse = (e: QuotaError) =>
   json({ ok: false, code: e.code, error: e.message, limit: e.limit, used: e.used }, 413)
 
-// ponytail: 30 s cache + check-then-write; parallel uploads can overshoot by a request or two.
+// ponytail: 30 s usage cache; in-flight uploads are covered by in-memory reservations (below),
+// so parallel uploads cannot overshoot. Process-local, like the rest of the locking.
 const cache = new Map<string, { at: number; bytes: number }>()
 export const invalidateUsage = (root: string) => void cache.delete(root)
 
@@ -45,11 +46,53 @@ export async function rootUsage(root: string): Promise<number> {
   return bytes
 }
 
-export async function checkQuota(root: string, addBytes: number): Promise<void> {
+// Bytes promised to uploads still in flight, per root. `ttl` entries (piece uploads, which may be
+// abandoned) expire after 2 min without a refresh; the others are released in a finally.
+const reserved = new Map<string, Map<string, { bytes: number; at: number; ttl: boolean }>>()
+const reservedBy = (root: string, except?: string): number => {
+  const m = reserved.get(root)
+  if (!m) return 0
+  let n = 0
+  for (const [k, v] of m) {
+    if (v.ttl && Date.now() - v.at > 120_000) { m.delete(k); continue }
+    if (k !== except) n += v.bytes
+  }
+  return n
+}
+
+export async function checkQuota(root: string, addBytes: number, key?: string): Promise<void> {
   const { bytes: max } = limits()
   if (!max) return
   const used = await rootUsage(root)
-  if (used + addBytes > max) throw new QuotaError(`storage quota exceeded (${used + addBytes} of ${max} bytes)`, max, used)
+  const total = used + reservedBy(root, key) + addBytes
+  if (total > max) throw new QuotaError(`storage quota exceeded (${total} of ${max} bytes)`, max, used)
+}
+
+/** Check the quota and, atomically with the check, hold `bytes` for upload `key` until release. */
+export async function reserve(root: string, key: string, bytes: number, ttl = false): Promise<void> {
+  await checkQuota(root, bytes, key)
+  let m = reserved.get(root)
+  if (!m) reserved.set(root, m = new Map())
+  m.set(key, { bytes, at: Date.now(), ttl })
+}
+
+export function release(root: string, key: string): void {
+  const m = reserved.get(root)
+  if (m?.delete(key) && !m.size) reserved.delete(root)
+}
+
+/** Pass-through stream for a whole-file/offset upload: enforces the per-file cap (offset + bytes so far)
+ *  and grows the reservation when the body is bigger than declared (no/lying content-length). */
+export function meterStream(root: string, key: string, base: number, declared: number): Transform {
+  let n = 0
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      n += chunk.length
+      try { checkFileSize(base + n) } catch (e) { return cb(e as Error) }
+      if (n <= declared) return cb(null, chunk)
+      reserve(root, key, n).then(() => cb(null, chunk), cb)
+    },
+  })
 }
 
 /** One declared file size against the per-file cap. */

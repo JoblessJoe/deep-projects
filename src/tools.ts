@@ -4,13 +4,13 @@ import { realpath } from 'node:fs/promises'
 import {
   searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge,
-  appendNote, readNotes, setNotes, setGoal, INSTRUCTIONS_MAX, instructionsTooLarge,
+  appendNote, readNotes, setNotes, setGoal, INSTRUCTIONS_MAX, instructionsTooLarge, GOAL_MAX, NAME_MAX, DESCRIPTION_MAX,
 } from './core.js'
 import { userRoot, chatsInProject } from './scope.js'
 import { auditTool } from './audit.js'
 import { sharingOn, userOfRoot, resolveShared, sharedWithMe, ReadOnlyError } from './share.js'
 
-/** The eight agent-facing tools, bound to a projects root. */
+/** The nine agent-facing tools, bound to a projects root. */
 export function buildTools(rootArg: string | (() => string | null), liveCwds: () => string[] = () => []): Array<{
   name: string; description: string; parameters: Record<string, unknown>
   output: { schema: Record<string, unknown>; render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
@@ -153,6 +153,12 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
         render,
       },
       execute: async (args: { slug: string; name?: string; description?: string; goal?: string; instructions?: string; pinned?: boolean; archived?: boolean }) => {
+        // validate everything before changing anything (no half-applied update)
+        if (!(await listProjects(R())).some(r => r.slug === args.slug)) throw new Error('no such project: ' + args.slug)
+        if (args.name !== undefined && (typeof args.name !== 'string' || !args.name.trim() || args.name.trim().length > NAME_MAX)) throw new Error(`name must be 1-${NAME_MAX} chars`)
+        if (args.description !== undefined && (typeof args.description !== 'string' || args.description.trim().length > DESCRIPTION_MAX)) throw new Error(`description too long (max ${DESCRIPTION_MAX})`)
+        if (args.goal !== undefined && (typeof args.goal !== 'string' || args.goal.trim().length > GOAL_MAX)) throw new Error(`goal too long (max ${GOAL_MAX} chars)`)
+        if (args.instructions !== undefined && (typeof args.instructions !== 'string' || args.instructions.length > INSTRUCTIONS_MAX)) throw new Error(instructionsTooLarge())
         const changed: string[] = []
         if (args.name !== undefined || args.description !== undefined) {
           await renameProject(R(), args.slug, { name: args.name, description: args.description })
@@ -164,7 +170,6 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
           changed.push('goal')
         }
         if (args.instructions !== undefined) {
-          if (args.instructions.length > INSTRUCTIONS_MAX) throw new Error(instructionsTooLarge())
           await setInstructions(R(), args.slug, args.instructions)
           changed.push('instructions')
         }
