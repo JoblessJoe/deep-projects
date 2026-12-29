@@ -22,7 +22,7 @@ import {
   searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
-  setChatProject, listChatProjects, pruneChatProjects,
+  setChatProject, listChatProjects, pruneChatProjects, gcRootLazy,
 } from './core.js'
 
 // Re-export the core so the test suite can drive it directly (and so the
@@ -243,6 +243,7 @@ export function buildRoutes(root: string): Array<{ path: string; methods: string
             return { ...r, path: join(root, r.slug), fileCount }
           }))
         })
+        gcRootLazy(root, (e) => console.error('[deep-projects] gc failed', e))
         return json({ ok: true, projects })
       },
     },

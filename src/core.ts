@@ -83,6 +83,8 @@ wrong or stale lines with projects_set_memory. One bullet per memory. -->
 const GOAL_OPEN = '## Project goal\n<!-- dsh-projects:goal -->\n'
 const GOAL_CLOSE = '\n<!-- /dsh-projects:goal -->\n'
 const GOAL_MAX = 2000
+/** User text must not carry the goal-block markers (they'd corrupt parseMemory). */
+const stripMarkers = (t: string) => t.replaceAll('<!-- dsh-projects:goal -->', '').replaceAll('<!-- /dsh-projects:goal -->', '')
 
 async function memoryFile(root: string, slug: string): Promise<string> {
   assertSlug(slug)
@@ -136,7 +138,7 @@ export async function readNotes(root: string, slug: string): Promise<string> {
 /** Unlocked body replacement; callers that read-then-write must hold withRootLock. */
 async function setNotesUnlocked(root: string, slug: string, text: string): Promise<string> {
   const { path, goal } = await readMemory(root, slug)
-  const body = parseMemory(text).body.trim()
+  const body = stripMarkers(parseMemory(text).body).trim()
   if (body.length > MEMORY_MAX) throw new Error(`memory too long (max ${MEMORY_MAX} chars)`)
   await writeMemory(path, goal, body)
   return body ? body + '\n' : ''
@@ -156,7 +158,7 @@ export async function readGoal(root: string, slug: string): Promise<string> {
 export async function setGoal(root: string, slug: string, text: string): Promise<string> {
   return withRootLock(root, async () => {
     const { path, body } = await readMemory(root, slug)
-    const goal = text.trim()
+    const goal = stripMarkers(text).trim()
     if (goal.length > GOAL_MAX) throw new Error(`goal too long (max ${GOAL_MAX} chars)`)
     await writeMemory(path, goal, body.trim())
     return goal
@@ -166,7 +168,7 @@ export async function setGoal(root: string, slug: string, text: string): Promise
 /** Append one dated memory bullet. Returns the full memory body. */
 export async function appendNote(root: string, slug: string, text: string): Promise<string> {
   return withRootLock(root, async () => {
-    const body = text.trim().replace(/\s+/g, ' ')
+    const body = stripMarkers(text).trim().replace(/\s+/g, ' ')
     if (!body) throw new Error('empty note')
     if (body.length > 2000) throw new Error('note too long (max 2000 chars)')
     const existing = (await readMemory(root, slug)).body.trimEnd()
@@ -194,7 +196,9 @@ const rootLocks = new Map<string, Promise<unknown>>()
 export async function withRootLock<T>(root: string, action: () => Promise<T>): Promise<T> {
   const prev = rootLocks.get(root) ?? Promise.resolve()
   const run = prev.then(action, action)
-  rootLocks.set(root, run.catch(() => {}))
+  const tail = run.then(() => undefined, () => undefined)
+  rootLocks.set(root, tail)
+  void tail.then(() => { if (rootLocks.get(root) === tail) rootLocks.delete(root) })
   return run
 }
 
@@ -232,16 +236,19 @@ async function reconcile(root: string, state: ProjectsState): Promise<ProjectsSt
   const bySlug = new Map(records.map(r => [r.slug, r]))
   const out: ProjectRecord[] = []
   for (const name of entries.sort()) {
+    let st
     try {
-      const st = await stat(join(root, name))
+      st = await stat(join(root, name))
       if (!st.isDirectory()) continue
     } catch { continue }
     const existing = bySlug.get(name)
     if (existing) { out.push(existing); continue }
+    // stable across reads: from the folder itself, not "now"
+    const born = st.birthtimeMs > 0 ? st.birthtime : st.mtime
     out.push({
       slug: name,
       name,
-      createdAt: new Date().toISOString(),
+      createdAt: born.toISOString(),
     })
   }
   return { ...state, records: out }
@@ -251,14 +258,10 @@ export async function listProjects(root: string): Promise<ProjectRecord[]> {
   return (await loadFullState(root)).records
 }
 
-/** Loaded + reconciled full state; persists when reconciliation changed records. */
+/** Loaded + reconciled view. Never writes: reads can't clobber a concurrent
+ *  mutation. Mutators (inside withRootLock) persist via saveState. */
 async function loadFullState(root: string): Promise<ProjectsState> {
-  const state = await loadState(root)
-  const reconciled = await reconcile(root, state)
-  if (reconciled.records.length !== state.records.length) {
-    await saveState(root, reconciled)
-  }
-  return reconciled
+  return reconcile(root, await loadState(root))
 }
 
 /** Record that a chat was explicitly moved into (slug) or out of (null) a project. */
@@ -288,8 +291,11 @@ export async function listChatProjects(root: string): Promise<ChatAssignment[]> 
 export async function pruneChatProjects(root: string, liveSessionIds: readonly string[]): Promise<void> {
   await withRootLock(root, async () => {
     const state = await loadFullState(root)
+    if (liveSessionIds.length === 0) return // empty list = caller error, never wipe
     const live = new Set(liveSessionIds)
-    const kept = state.assignments.filter(a => live.has(a.sessionId))
+    const cutoff = Date.now() - 24 * 3600_000
+    // only old assignments can be dropped: a fresh chat may not be in the client's list yet
+    const kept = state.assignments.filter(a => live.has(a.sessionId) || Date.parse(a.at) > cutoff)
     if (kept.length !== state.assignments.length) {
       await saveState(root, { version: 1, records: state.records, assignments: kept })
     }
@@ -530,4 +536,35 @@ export async function searchKnowledge(
     return { file: c.file, chunk: c.chunk, score: Math.round(score * 100) / 100, text: c.text }
   }).filter(h => h.score > 0).sort((a, b) => b.score - a.score).slice(0, limit)
   return { hits, skipped }
+}
+
+// --- orphan GC ---------------------------------------------------------------
+const lastGc = new Map<string, number>()
+
+/** Remove abandoned upload parts (>7d) and stale PDF text caches. Best-effort. */
+export async function gcRoot(root: string): Promise<void> {
+  const week = Date.now() - 7 * 86400_000
+  for (const slug of await readdir(root).catch(() => [] as string[])) {
+    if (!isValidSlug(slug)) continue
+    const kd = join(root, slug, KNOWLEDGE_DIR)
+    for (const f of await readdir(kd, { recursive: true }).catch(() => [] as string[])) {
+      if (!basename(f).startsWith('.parts-')) continue
+      const st = await stat(join(kd, f)).catch(() => null)
+      if (st && st.mtimeMs < week) await rm(join(kd, f), { force: true })
+    }
+    const idx = join(root, slug, '.index')
+    for (const f of await readdir(idx).catch(() => [] as string[])) {
+      // <name with / as __>.<size>.<mtimeMs>.txt
+      const m = /^(.*)\.(\d+)\.(\d+)\.txt$/.exec(f)
+      const st = m && await stat(join(kd, m[1].replaceAll('__', '/'))).catch(() => null)
+      if (!st || st.size !== Number(m![2]) || Math.floor(st.mtimeMs) !== Number(m![3])) await rm(join(idx, f), { force: true })
+    }
+  }
+}
+
+/** Fire-and-forget gcRoot, at most once an hour per root. */
+export function gcRootLazy(root: string, log: (e: unknown) => void = () => {}): void {
+  if (Date.now() - (lastGc.get(root) ?? 0) < 3600_000) return
+  lastGc.set(root, Date.now())
+  void gcRoot(root).catch(log)
 }
