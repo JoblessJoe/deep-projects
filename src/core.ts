@@ -573,9 +573,15 @@ export async function gcRoot(root: string): Promise<void> {
     const idx = join(root, slug, '.index')
     for (const f of await readdir(idx).catch(() => [] as string[])) {
       // <name with / as __>.<size>.<mtimeMs>.txt
+      if (f.endsWith('.tmp')) { // leftovers of an interrupted index write
+        const t = await stat(join(idx, f)).catch(() => null)
+        if (t && t.mtimeMs < Date.now() - 3600_000) await rm(join(idx, f), { force: true })
+        continue
+      }
       const m = /^(.*)\.(\d+)\.(\d+)\.txt$/.exec(f)
-      const st = m && await stat(join(kd, m[1].replaceAll('__', '/'))).catch(() => null)
-      if (!st || st.size !== Number(m![2]) || Math.floor(st.mtimeMs) !== Number(m![3])) await rm(join(idx, f), { force: true })
+      if (!m) continue // search.v1.json and anything else stays
+      const st = await stat(join(kd, m[1].replaceAll('__', '/'))).catch(() => null)
+      if (!st || st.size !== Number(m[2]) || Math.floor(st.mtimeMs) !== Number(m[3])) await rm(join(idx, f), { force: true })
     }
   }
 }

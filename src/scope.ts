@@ -57,7 +57,9 @@ export function rootForCwd(cwd: string | undefined, base: string): string | null
   if (!cwd) return null
   cwd = resolve(cwd) // collapse `..` and `//` before the prefix test
   const prefix = resolve(ur) + '/'
-  if (!cwd.startsWith(prefix)) return null
+  // The shared base root belongs to the owner: his chats there keep their projects tools.
+  // (Sub-users are confined by the gateway's allowed_folders and never get chats in it.)
+  if (!cwd.startsWith(prefix)) return cwd === resolve(base) || cwd.startsWith(resolve(base) + '/') ? base : null
   const name = cwd.slice(prefix.length).split('/')[0] ?? ''
   return USER_NAME_RE.test(name) ? userProjectsRoot(name) : null
 }

@@ -4,13 +4,15 @@ import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Transform } from 'node:stream'
 import { json } from './http.js'
+import { userRoot } from './scope.js'
 
 const num = (k: string, d: number) => { const n = Number(process.env[k]); return Number.isFinite(n) && n >= 0 && process.env[k] ? n : d }
 export const limits = () => ({
   bytes: num('DSH_PROJECTS_QUOTA_BYTES', 0),
   projects: num('DSH_PROJECTS_MAX_PROJECTS', 0),
   fileBytes: num('DSH_PROJECTS_MAX_FILE_BYTES', 0),
-  pieceBytes: num('DSH_PROJECTS_MAX_PIECE_BYTES', 16 * 1024 * 1024),
+  // default cap only when per-user scoping is on, so single-user installs behave as before
+  pieceBytes: num('DSH_PROJECTS_MAX_PIECE_BYTES', userRoot() !== '' ? 16 * 1024 * 1024 : 0),
 })
 
 export class QuotaError extends Error {

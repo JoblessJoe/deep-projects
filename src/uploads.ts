@@ -1,6 +1,7 @@
 // Piece / chunked / whole-file knowledge uploads.
 import { join, dirname, basename } from 'node:path'
 import { createWriteStream } from 'node:fs'
+import { randomUUID, createHash } from 'node:crypto'
 import { open, readFile, writeFile, rename, rm, stat, truncate } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
@@ -42,8 +43,11 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
   const pieceMax = limits().pieceBytes
   if (pieceMax && chunk > pieceMax) return bad(`chunk too large (max ${pieceMax})`)
   // reject before any file is created; bytes of an earlier attempt are already counted in usage
-  checkFileSize(total)
-  await checkQuota(root, total - (await stat(part0(dest)).then(s => s.size, () => 0)))
+  // status / finish-only calls add no bytes (a retried finish must not be charged twice)
+  if (q.get('idx') !== null) {
+    checkFileSize(total)
+    await checkQuota(root, total - (await stat(part0(dest)).then(s => s.size, () => 0)))
+  }
   const n = Math.ceil(total / chunk)
   const part = part0(dest)
   const mapFile = part + '.json'
@@ -102,16 +106,34 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
       return null
     })
     if (early) return early
-    if (/\.zip$/i.test(dest)) {
-      // unpack next to itself into <name>/ and drop the archive
-      const { execFile } = await import('node:child_process')
-      const { promisify } = await import('node:util')
-      await promisify(execFile)('python3', ['-m', 'zipfile', '-e', dest, dest.slice(0, -4)])
-      await rm(dest, { force: true })
-    }
+    if (/\.zip$/i.test(dest)) await unpackZip(dest, root)
     return json({ ok: true, done: true })
   }
   return json({ ok: true, done: false })
+}
+
+/** Unpack <name>.zip into <name>/ and drop the archive. The unpacked size is checked against the
+ *  quota first, and on any failure the archive and partial output are removed (a retried finish must
+ *  not report success for a zip that was never unpacked). */
+async function unpackZip(dest: string, root: string): Promise<void> {
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const run = promisify(execFile)
+  const out = dest.slice(0, -4)
+  try {
+    const { stdout } = await run('python3', ['-c', 'import sys,zipfile;print(sum(i.file_size for i in zipfile.ZipFile(sys.argv[1]).infolist()))', dest])
+    const unpacked = Number(stdout.trim())
+    if (!Number.isFinite(unpacked)) throw new Error('cannot read zip')
+    checkFileSize(unpacked)
+    await checkQuota(root, unpacked - (await stat(dest)).size)
+    await run('python3', ['-m', 'zipfile', '-e', dest, out])
+  } catch (e) {
+    await rm(out, { recursive: true, force: true })
+    throw e
+  } finally {
+    await rm(dest, { force: true })
+    invalidateUsage(root)
+  }
 }
 
 /** Knowledge-upload handler (after slug guard): whole file, ?offset= chunks, or ?chunk= pieces. */
@@ -142,8 +164,8 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
     const offset = Number(q.get('offset') ?? 0)
     const total = Number(q.get('total') ?? 0)
     const tmp = chunked
-      ? join(dirname(dest), `.part-${parts[parts.length - 1]}`)
-      : join(dirname(dest), `.upload-${process.pid}-${Date.now()}`)
+      ? join(dirname(dest), `.part-${createHash('sha1').update(name).digest('hex').slice(0, 10)}-${parts[parts.length - 1]}`)
+      : join(dirname(dest), `.upload-${randomUUID()}`)
     try {
       const lim = limits()
       const declared = Number(request.headers.get('content-length') ?? 0)
@@ -165,12 +187,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
       }
       await rename(tmp, dest)
       // zip: unpack next to itself into <name>/ and drop the archive, so agents and search see real files
-      if (/\.zip$/i.test(dest)) {
-        const { execFile } = await import('node:child_process')
-        const { promisify } = await import('node:util')
-        await promisify(execFile)('python3', ['-m', 'zipfile', '-e', dest, dest.slice(0, -4)])
-        await rm(dest, { force: true })
-      }
+      if (/\.zip$/i.test(dest)) await unpackZip(dest, root)
     } catch (error) {
       // chunked: keep the .part so the client can resume; whole-file: drop it
       if (!chunked) await rm(tmp, { force: true })

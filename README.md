@@ -148,28 +148,29 @@ Set `DSH_PROJECTS_USER_ROOT=/srv/users` and put the [dsh-passwords](https://gith
 (2.7.8-sso.17 or newer) in front of dsh. It sends the sub-user's name in an `x-dshpw-user` header (clients cannot
 set it); that user's projects then live in `/srv/users/<name>/projects`, and agent tools follow the chat's folder.
 The owner keeps the shared `DSH_PROJECTS_ROOT`. A chat of a sub-user that does not live inside their user root has
-no projects access at all (its agent tools refuse instead of touching the shared root). Without the variable
+no projects access at all (its agent tools refuse instead of touching the shared root). The owner's chats inside the shared `DSH_PROJECTS_ROOT` keep their tools; this relies on the gateway never letting sub-users into that folder. Without the variable
 nothing changes.
 
 ## Quotas and upload caps (optional)
 
-Limits apply per projects root (per user when scoping is on). `0` = unlimited. Defaults change nothing.
+Limits apply per projects root (per user when scoping is on). `0` = unlimited. Without `DSH_PROJECTS_USER_ROOT` all defaults are off and nothing changes.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `DSH_PROJECTS_QUOTA_BYTES` | `0` | max total bytes under a root (knowledge, notes, partial uploads) |
 | `DSH_PROJECTS_MAX_PROJECTS` | `0` | max projects per root |
 | `DSH_PROJECTS_MAX_FILE_BYTES` | `0` | max single uploaded file |
-| `DSH_PROJECTS_MAX_PIECE_BYTES` | `16777216` | max upload piece / single request body (client pieces are 8 MB) |
+| `DSH_PROJECTS_MAX_PIECE_BYTES` | `16777216` when scoping is on, else `0` | max upload piece / single request body (client pieces are 8 MB) |
 
-Suggested for scoped installs: 20 GB / 50 / 5 GB. Rejections answer HTTP 413
+Suggested for scoped installs: 20 GB / 50 / 5 GB. Quota rejections answer HTTP 413
 `{ok:false, code:'quotaExceeded', error, limit, used}`; agent tools raise the same message.
+A request body or piece over `DSH_PROJECTS_MAX_PIECE_BYTES` answers 400 `badBody`. Zip uploads count their unpacked size.
 `/list` returns `usage: {bytes, projects, limits}` (`bytes` is measured only when a byte quota is set).
 
 ## Operating multi-user
 
 - **Logs:** `~/.dsh/logs/deep-projects.log` (errors) and `~/.dsh/logs/deep-projects-audit.log` (one JSON line per successful write: `ts, user, via, action, slug, detail`; names and sizes only, never file or memory text). Both rotate to `.1` at 1 MB.
-- **Removing a user:** `DSH_PROJECTS_USER_ROOT=/srv/users node scripts/purge-user.mjs <name>` shows size and project count (dry-run). Add `--apply` to move the folder to `<userRoot>/.trash/<name>-<timestamp>`; nothing is deleted.
+- **Removing a user:** From a source checkout (the script is not in the npm package): `DSH_PROJECTS_USER_ROOT=/srv/users node scripts/purge-user.mjs <name>` shows size and project count (dry-run). Add `--apply` to move the folder to `<userRoot>/.trash/<name>-<timestamp>`; nothing is deleted.
 - **Ownership:** all user data is owned by the OS user running dsh; separation between users is enforced by the plugin, not the file system.
 - **Paths:** `/list` and `/detail` return absolute server paths (the client needs them for chat folders).
 

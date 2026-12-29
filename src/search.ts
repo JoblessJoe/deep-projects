@@ -54,7 +54,7 @@ export function chunkText(text: string): string[] {
 }
 
 const pdfText = (src: string) => new Promise<string>((res, rej) =>
-  execFile('pdftotext', ['-layout', src, '-'], { maxBuffer: PDF_MAX_BUFFER }, (e, out) =>
+  execFile('pdftotext', ['-layout', src, '-'], { maxBuffer: PDF_MAX_BUFFER, timeout: 50_000, killSignal: 'SIGKILL' }, (e, out) =>
     e ? rej(/maxBuffer/.test(e.message) ? new Error('pdf text larger than 64 MB') : e) : res(out)))
 
 async function indexFile(kdir: string, path: string, size: number, mtimeMs: number): Promise<Entry> {
@@ -87,6 +87,12 @@ async function refresh(root: string, slug: string) {
   const files: Entry[] = []
   const skipped: string[] = []
   let reindexed = 0
+  const save = async (): Promise<void> => {
+    await mkdir(idir, { recursive: true })
+    const tmp = `${ipath}.${process.pid}.tmp`
+    await writeFile(tmp, JSON.stringify({ v: 1, files } satisfies Index))
+    await rename(tmp, ipath)
+  }
   for (const f of names) {
     const dot = f.lastIndexOf('.')
     const ext = dot < 0 ? '' : f.slice(dot).toLowerCase()
@@ -94,16 +100,16 @@ async function refresh(root: string, slug: string) {
     const st = await stat(join(kdir, f))
     if (st.size > MAX_BYTES) { skipped.push(`${f}: larger than 200 MB`); continue }
     let ent = old.get(f)
-    if (!ent || ent.size !== st.size || ent.mtimeMs !== st.mtimeMs) { ent = await indexFile(kdir, f, st.size, st.mtimeMs); reindexed++ }
+    // entries that failed (e.g. pdftotext was missing) are retried, not cached forever
+    if (!ent || ent.error || ent.size !== st.size || ent.mtimeMs !== st.mtimeMs) {
+      ent = await indexFile(kdir, f, st.size, st.mtimeMs); reindexed++
+      // checkpoint: a knowledge base too big for one 60 s run still makes progress
+      if (reindexed % 10 === 0) { files.push(ent); await save(); files.pop() }
+    }
     if (ent.error) skipped.push(`${f}: ${ent.error}`)
     files.push(ent)
   }
-  if (reindexed || files.length !== old.size) {
-    await mkdir(idir, { recursive: true })
-    const tmp = `${ipath}.${process.pid}.tmp`
-    await writeFile(tmp, JSON.stringify({ v: 1, files } satisfies Index))
-    await rename(tmp, ipath)
-  }
+  if (reindexed || files.length !== old.size) await save()
   return { files, skipped, reindexed }
 }
 
