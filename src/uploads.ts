@@ -1,0 +1,166 @@
+// Piece / chunked / whole-file knowledge uploads.
+import { join, dirname, basename } from 'node:path'
+import { createWriteStream } from 'node:fs'
+import { open, readFile, writeFile, rename, rm, stat, truncate } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
+import { Readable } from 'node:stream'
+import { listProjects } from './core.js'
+import { json, fail, parse } from './http.js'
+
+// --- piece upload (parallel, out of order, resumable) -----------------------
+// A big file arrives as fixed-size pieces (?idx=) written at idx*chunk into a
+// hidden .parts-<name> file; .parts-<name>.json records which pieces landed
+// (and the file's size/piece size/mtime, so a changed file never mixes with an
+// old attempt). ?status=1 lists received pieces (resume), ?finish=1 verifies
+// all are there, renames into place and unpacks zips.
+// ponytail: in-process lock only; fine for one dsh server per projects root.
+const partLocks = new Map<string, Promise<unknown>>()
+export function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (partLocks.get(key) ?? Promise.resolve()).then(fn)
+  const tail = run.then(() => undefined, () => undefined)
+  partLocks.set(key, tail)
+  void tail.then(() => { if (partLocks.get(key) === tail) partLocks.delete(key) })
+  return run
+}
+
+// Active piece uploads, for the dock: lets any tab (or a reloaded page) see an upload it didn't start.
+// `root` scopes the dock: per-user scoping must never show one user's uploads to another.
+export const activeParts = new Map<string, { slug: string; name: string; got: number; n: number; total: number; chunk: number; at: number; root: string }>()
+
+type PartMap = { total: number; chunk: number; v: string; got: number[] }
+
+export async function pieceUpload(request: Request, dest: string, q: URLSearchParams, slug: string, name: string, root: string): Promise<Response> {
+  const bad = (error: string) => json({ ok: false, code: 'badBody', error }, 400)
+  const total = Number(q.get('total'))
+  const chunk = Number(q.get('chunk'))
+  const v = q.get('v') ?? ''
+  if (!Number.isInteger(total) || total < 1 || !Number.isInteger(chunk) || chunk < 1 || chunk > 256 * 1024 * 1024) {
+    return bad('bad total/chunk')
+  }
+  const n = Math.ceil(total / chunk)
+  const part = join(dirname(dest), `.parts-${basename(dest)}`)
+  const mapFile = part + '.json'
+  // valid map or a fresh one (stale data from a different file is dropped); call inside the lock
+  const ensure = async (): Promise<PartMap> => {
+    try {
+      const m = JSON.parse(await readFile(mapFile, 'utf8')) as PartMap
+      if (m.total === total && m.chunk === chunk && m.v === v && Array.isArray(m.got)) return m
+    } catch { /* none yet */ }
+    await rm(part, { force: true })
+    const m: PartMap = { total, chunk, v, got: [] }
+    await writeFile(mapFile, JSON.stringify(m))
+    return m
+  }
+
+  if (q.get('status') !== null) return json({ ok: true, got: (await withLock(part, ensure)).got })
+
+  const idxRaw = q.get('idx')
+  if (idxRaw !== null) {
+    const idx = Number(idxRaw)
+    if (!Number.isInteger(idx) || idx < 0 || idx >= n) return bad('bad idx')
+    if (!request.body) return bad('empty body')
+    const expected = Math.min(chunk, total - idx * chunk)
+    await withLock(part, async () => { await ensure(); await (await open(part, 'a')).close() })
+    const ws = createWriteStream(part, { flags: 'r+', start: idx * chunk })
+    await pipeline(Readable.fromWeb(request.body as any), ws)
+    // 408 = the client retries the piece
+    if (ws.bytesWritten !== expected) {
+      return json({ ok: false, code: 'shortPiece', error: `piece ${idx}: ${ws.bytesWritten} of ${expected} bytes` }, 408)
+    }
+    await withLock(part, async () => {
+      const m = await ensure()
+      if (!m.got.includes(idx)) m.got.push(idx)
+      await writeFile(mapFile, JSON.stringify(m))
+      activeParts.set(part, { slug, name, got: m.got.length, n, total, chunk, at: Date.now(), root })
+    })
+  }
+
+  if (q.get('finish') !== null) {
+    const early = await withLock(part, async (): Promise<Response | null> => {
+      if (!(await stat(mapFile).then(() => true, () => false))) {
+        // map gone = already finished (a retry after a lost response)
+        const ok = (await stat(dest).then(s => s.size === total, () => false)) ||
+          (/\.zip$/i.test(dest) && await stat(dest.slice(0, -4)).then(s => s.isDirectory(), () => false))
+        return ok ? json({ ok: true, done: true }) : json({ ok: false, code: 'incomplete', error: 'nothing to finish' }, 409)
+      }
+      const m = await ensure()
+      if (new Set(m.got).size !== n) {
+        return json({ ok: false, code: 'incomplete', got: m.got, error: `${m.got.length}/${n} pieces arrived` }, 409)
+      }
+      activeParts.delete(part)
+      await truncate(part, total)
+      await rename(part, dest)
+      await rm(mapFile, { force: true })
+      return null
+    })
+    if (early) return early
+    if (/\.zip$/i.test(dest)) {
+      // unpack next to itself into <name>/ and drop the archive
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      await promisify(execFile)('python3', ['-m', 'zipfile', '-e', dest, dest.slice(0, -4)])
+      await rm(dest, { force: true })
+    }
+    return json({ ok: true, done: true })
+  }
+  return json({ ok: true, done: false })
+}
+
+/** Knowledge-upload handler (after slug guard): whole file, ?offset= chunks, or ?chunk= pieces. */
+export async function knowledgeUpload(request: Request, root: string): Promise<Response> {
+    // name may be a relative path (folder upload): every segment must be a plain name
+    const name = (parse(request).get('name') ?? '').trim()
+    const parts = name.split('/')
+    if (!name || name.includes('\\') || parts.some(x => !x || x.startsWith('.'))) {
+      return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400)
+    }
+    if (!(await listProjects(root)).some(r => r.slug === parse(request).get('slug'))) {
+      return json({ ok: false, code: 'notFound', error: 'no such project' }, 404)
+    }
+    const { mkdir } = await import('node:fs/promises')
+    const destDir = join(root, parse(request).get('slug')!, 'knowledge')
+    const dest = join(destDir, ...parts)
+    await mkdir(dirname(dest), { recursive: true })
+    if (parse(request).get('chunk') !== null) {
+      try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name, root) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
+    }
+    if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
+    // Chunked mode (?offset=&total=): the client sends big files in pieces
+    // (proxies like Cloudflare cap one request at ~100 MB) into a hidden
+    // .part file; a piece at the wrong offset gets 409 + the real size so
+    // the client can resume. No offset = whole file in one request.
+    const q = parse(request)
+    const chunked = q.get('offset') !== null
+    const offset = Number(q.get('offset') ?? 0)
+    const total = Number(q.get('total') ?? 0)
+    const tmp = chunked
+      ? join(dirname(dest), `.part-${parts[parts.length - 1]}`)
+      : join(dirname(dest), `.upload-${process.pid}-${Date.now()}`)
+    try {
+      if (chunked) {
+        if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(total) || total < 0) {
+          return json({ ok: false, code: 'badBody', error: 'bad offset/total' }, 400)
+        }
+        const have = offset === 0 ? 0 : await stat(tmp).then(st => st.size, () => -1)
+        if (have !== offset) return json({ ok: false, code: 'offsetMismatch', size: Math.max(have, 0), error: 'offset mismatch' }, 409)
+      }
+      await pipeline(Readable.fromWeb(request.body as any), createWriteStream(tmp, { flags: chunked && offset > 0 ? 'a' : 'w' }))
+      if (chunked) {
+        const size = (await stat(tmp)).size
+        if (size < total) return json({ ok: true, name, done: false, size })
+      }
+      await rename(tmp, dest)
+      // zip: unpack next to itself into <name>/ and drop the archive, so agents and search see real files
+      if (/\.zip$/i.test(dest)) {
+        const { execFile } = await import('node:child_process')
+        const { promisify } = await import('node:util')
+        await promisify(execFile)('python3', ['-m', 'zipfile', '-e', dest, dest.slice(0, -4)])
+        await rm(dest, { force: true })
+      }
+    } catch (error) {
+      // chunked: keep the .part so the client can resume; whole-file: drop it
+      if (!chunked) await rm(tmp, { force: true })
+      return fail(request, error, 'uploadFailed', 500)
+    }
+    return json({ ok: true, name, done: true })
+}
