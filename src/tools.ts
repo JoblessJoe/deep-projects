@@ -1,5 +1,6 @@
 // The agent-facing tools.
 import { dirname, join, resolve } from 'node:path'
+import { realpath } from 'node:fs/promises'
 import {
   searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge,
@@ -227,8 +228,11 @@ export function buildTools(rootArg: string | (() => string | null), liveCwds: ()
       execute: async (args: { slug: string; source: string }) => {
         // Scoped: the tool runs with server rights, so only the user's own tree may be copied.
         if (userRoot() !== '') {
-          const own = dirname(R()) + '/'
-          if (!resolve(args.source).startsWith(own)) throw new Error('source must be inside your own folder')
+          // real paths: a symlinked parent dir must not lead out of the user's tree
+          const own = (await realpath(dirname(R())).catch(() => dirname(R()))) + '/'
+          const real = await realpath(resolve(args.source)).catch(() => { throw new Error('source not found') })
+          if (!real.startsWith(own)) throw new Error('source must be inside your own folder')
+          args = { ...args, source: real }
         }
         const name = await importKnowledge(R(), args.slug, args.source)
         auditTool(R(), 'knowledge-import', args.slug, { name })

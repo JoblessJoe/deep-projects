@@ -16,7 +16,8 @@ export function projectsRoot(): string {
 export const USER_NAME_RE = /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,63}$/
 
 export function userRoot(): string {
-  return process.env.DSH_PROJECTS_USER_ROOT?.trim() ?? ''
+  const v = process.env.DSH_PROJECTS_USER_ROOT?.trim() ?? ''
+  return v === '' ? '' : resolve(v) // one normalised form everywhere (rootForCwd, audit, paths)
 }
 
 export function userProjectsRoot(name: string): string {
@@ -30,8 +31,10 @@ export class InvalidUserError extends Error {
 
 /** Projects root for one HTTP request. Throws InvalidUserError on a malformed sub-user header. */
 export function rootForRequest(request: Request, base: string): string {
-  const name = request.headers.get('x-dshpw-user')?.trim() ?? ''
-  if (userRoot() === '' || name === '') return base
+  const raw = request.headers.get('x-dshpw-user')
+  const name = raw?.trim() ?? ''
+  if (userRoot() === '' || raw === null) return base
+  if (name === '') throw new InvalidUserError() // present but blank: never the owner root
   // A sub-user header that is not a valid name must never fall back to the shared root.
   if (!USER_NAME_RE.test(name)) throw new InvalidUserError()
   // Optional HMAC check (DSH_PROJECTS_HEADER_SECRET): sig = hex HMAC-SHA256(secret, name+"\n"+unixMinute), +-1 minute.

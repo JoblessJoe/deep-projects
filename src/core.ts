@@ -423,7 +423,9 @@ export async function deleteProject(root: string, slug: string): Promise<void> {
     // then shows them as plain chats until moved again)
     state.assignments = state.assignments.filter(a => a.slug !== slug)
     await saveState(root, state)
-    await rm(join(root, slug), { recursive: true, force: true })
+    // recoverable for 14 days (gcRoot purges): a prompt-injected or mistaken delete is not final
+    await mkdir(join(root, '.trash'), { recursive: true })
+    await rename(join(root, slug), join(root, '.trash', `${slug}-${Date.now()}`)).catch(() => rm(join(root, slug), { recursive: true, force: true }))
     invalidateUsage(root)
   })
 }
@@ -562,6 +564,10 @@ const lastGc = new Map<string, number>()
 /** Remove abandoned upload parts (>7d) and stale PDF text caches. Best-effort. */
 export async function gcRoot(root: string): Promise<void> {
   const week = Date.now() - 7 * 86400_000
+  for (const t of await readdir(join(root, '.trash')).catch(() => [] as string[])) {
+    const st = await stat(join(root, '.trash', t)).catch(() => null)
+    if (st && st.mtimeMs < Date.now() - 14 * 86400_000) await rm(join(root, '.trash', t), { recursive: true, force: true })
+  }
   for (const slug of await readdir(root).catch(() => [] as string[])) {
     if (!isValidSlug(slug)) continue
     const kd = join(root, slug, KNOWLEDGE_DIR)

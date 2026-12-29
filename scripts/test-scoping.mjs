@@ -27,7 +27,8 @@ eq('unset env: rootForCwd(undefined) -> base', rootForCwd(undefined, BASE), BASE
 process.env.DSH_PROJECTS_USER_ROOT = UR
 eq('set env: valid header -> user root', rootForRequest(req({ 'x-dshpw-user': 'alice' }), BASE), join(UR, 'alice', 'projects'))
 eq('set env: no header -> base (owner)', rootForRequest(req(), BASE), BASE)
-eq('set env: empty header -> base', rootForRequest(req({ 'x-dshpw-user': '   ' }), BASE), BASE)
+try { rootForRequest(req({ 'x-dshpw-user': '   ' }), BASE); throw new Error('no throw') } catch (e) { if (e.name !== 'InvalidUserError') throw e }
+console.log('ok   set env: blank header -> InvalidUserError (never owner)')
 // invalid names must throw InvalidUserError, never fall back to base
 for (const bad of ['..', '../x', '.hidden', 'a/b', 'a b', 'ünïcode', 'x'.repeat(65)]) {
   try { rootForRequest(req({ 'x-dshpw-user': bad }), BASE); fail(`set env: invalid name ${JSON.stringify(bad)} throws`, 'no throw') }

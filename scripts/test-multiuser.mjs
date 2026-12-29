@@ -137,7 +137,7 @@ for (const hdr of ['../x', '.hidden', 'a/b', 'x'.repeat(65)]) {
   const r = await as(hdr).post('/api/deep-projects/create', { name: 'evil' })
   eq(`6 header ${JSON.stringify(hdr)} -> 403`, r.status, 403)
 }
-eq('6 whitespace header is treated as owner (no header)', (await as('   ').get('/api/deep-projects/list')).status, 200)
+eq('6 whitespace header is rejected (never owner)', (await as('   ').get('/api/deep-projects/list')).status, 403)
 check('6 no write on disk', JSON.stringify(await readdir(tmp)) === before && !(await exists(join(USERS, 'x'))) && !(await exists(join(USERS, '.hidden'))) && !(await exists(join(SHARED, 'evil'))))
 
 // 7. symlink out of knowledge/ ------------------------------------------------------
