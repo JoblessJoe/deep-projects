@@ -1,0 +1,293 @@
+// The agent-facing tools.
+import { dirname, join, resolve } from 'node:path'
+import {
+  searchKnowledge, listProjects, getProject, createProject, deleteProject,
+  setStarred, setArchived, setInstructions, renameProject, importKnowledge,
+  appendNote, readNotes, setNotes, setGoal,
+} from './core.js'
+import { userRoot } from './scope.js'
+
+/** The eight agent-facing tools, bound to a projects root. */
+export function buildTools(rootArg: string | (() => string | null)): Array<{
+  name: string; description: string; parameters: Record<string, unknown>
+  output: { schema: Record<string, unknown>; render: (args: unknown, value: unknown) => Array<{ type: string; text: string }> }
+  execute: (args: any) => Promise<unknown>
+}> {
+  // A null root (per-user scoping on, chat outside the user root) must refuse,
+  // never touch the shared root.
+  const R = (): string => {
+    const r = typeof rootArg === 'function' ? rootArg() : rootArg
+    if (r === null) throw new Error('no projects access for this chat (outside the per-user projects scope)')
+    return r
+  }
+  const render = (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }]
+  const recordSchema = {
+    type: 'object',
+    properties: {
+      slug: { type: 'string' },
+      name: { type: 'string' },
+      description: { type: 'string' },
+      starred: { type: 'boolean' },
+      archived: { type: 'boolean' },
+      createdAt: { type: 'string' },
+    },
+    required: ['slug', 'name', 'createdAt'],
+  }
+  return [
+    {
+      name: 'projects_list',
+      description: 'List projects: named workspaces (each with AGENTS.md instructions and a knowledge/ folder) that group related chats. Returns slug, name, description, star state, and archived flag (archived projects are hidden from the UI but still listed here).',
+      parameters: { type: 'object', properties: {} },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { projects: { type: 'array', items: recordSchema } },
+          required: ['projects'],
+        },
+        render,
+      },
+      execute: async () => ({ projects: await listProjects(R()) }),
+    },
+    {
+      name: 'projects_create',
+      description: 'Create a new dsh-project workspace (folder + AGENTS.md + knowledge/). Use when the user asks to start a project or to group work under a name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Display name (1-60 chars).' },
+          description: { type: 'string', description: 'Optional one-line description.' },
+        },
+        required: ['name'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            ok: { type: 'boolean' },
+            project: recordSchema,
+            path: { type: 'string' },
+          },
+          required: ['ok', 'project', 'path'],
+        },
+        render,
+      },
+      execute: async (args: { name: string; description?: string }) => {
+        const project = await createProject(R(), args.name, args.description ?? '')
+        return { ok: true, project, path: join(R(), project.slug) }
+      },
+    },
+    {
+      name: 'projects_read',
+      description: 'Read a dsh-project: goal, custom instructions (AGENTS.md), project memory, and the list of knowledge files.',
+      parameters: {
+        type: 'object',
+        properties: { slug: { type: 'string', description: 'Project slug from projects_list.' } },
+        required: ['slug'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            slug: { type: 'string' },
+            name: { type: 'string' },
+            description: { type: 'string' },
+            starred: { type: 'boolean' },
+            createdAt: { type: 'string' },
+            instructions: { type: 'string' },
+            goal: { type: 'string' },
+            memory: { type: 'string' },
+            knowledge: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { name: { type: 'string' }, size: { type: 'number' }, mtime: { type: 'number' } },
+                required: ['name', 'size', 'mtime'],
+              },
+            },
+          },
+          required: ['slug', 'name', 'createdAt', 'instructions', 'knowledge'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string }) => {
+        const project = await getProject(R(), args.slug)
+        if (!project) throw new Error('no such project: ' + args.slug)
+        return { ...project, memory: await readNotes(R(), args.slug) }
+      },
+    },
+    {
+      name: 'projects_update',
+      description: "Change a dsh-project's settings: name, description, goal, custom instructions (replaces AGENTS.md), pinned, and/or archived state. Pass only the fields to change. For memories use projects_add_note / projects_set_memory instead.",
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Project slug from projects_list.' },
+          name: { type: 'string', description: 'New display name (1-60 chars).' },
+          description: { type: 'string', description: 'New one-line description (empty clears it).' },
+          goal: { type: 'string', description: 'What the project is for / what done looks like (empty clears it). Shown to every chat in the project.' },
+          instructions: { type: 'string', description: 'Full new AGENTS.md content (replaces it; read it with projects_read first).' },
+          pinned: { type: 'boolean', description: 'Pin to (true) or unpin from (false) the sidebar.' },
+          archived: { type: 'boolean', description: 'Archive (true: hidden from lists, files kept) or restore (false).' },
+        },
+        required: ['slug'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, changed: { type: 'array', items: { type: 'string' } } },
+          required: ['ok', 'changed'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string; name?: string; description?: string; goal?: string; instructions?: string; pinned?: boolean; archived?: boolean }) => {
+        const changed: string[] = []
+        if (args.name !== undefined || args.description !== undefined) {
+          await renameProject(R(), args.slug, { name: args.name, description: args.description })
+          if (args.name !== undefined) changed.push('name')
+          if (args.description !== undefined) changed.push('description')
+        }
+        if (args.goal !== undefined) {
+          await setGoal(R(), args.slug, args.goal)
+          changed.push('goal')
+        }
+        if (args.instructions !== undefined) {
+          if (args.instructions.length > 200_000) throw new Error('instructions too large')
+          await setInstructions(R(), args.slug, args.instructions)
+          changed.push('instructions')
+        }
+        if (args.pinned !== undefined) {
+          if (!(await setStarred(R(), args.slug, args.pinned))) throw new Error('no such project: ' + args.slug)
+          changed.push('pinned')
+        }
+        if (args.archived !== undefined) {
+          if (!(await setArchived(R(), args.slug, args.archived))) throw new Error('no such project: ' + args.slug)
+          changed.push('archived')
+        }
+        return { ok: true, changed }
+      },
+    },
+    {
+      name: 'projects_search_knowledge',
+      description: "Search a project's knowledge documents (md, txt, html, PDF) and return the best matching passages with file names. Use this first for questions about uploaded docs/lecture slides. Large data files (csv, json, xlsx...) are not searched: analyse those with code (python/duckdb) straight from <project>/knowledge/.",
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Project slug.' },
+          query: { type: 'string', description: 'Keywords to look for.' },
+          limit: { type: 'number', description: 'Max passages (default 5).' },
+        },
+        required: ['slug', 'query'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, hits: { type: 'array' }, skipped: { type: 'array' } },
+          required: ['ok', 'hits'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string; query: string; limit?: number }) => {
+        const r = await searchKnowledge(R(), args.slug, args.query, args.limit ?? 5)
+        return { ok: true, ...r }
+      },
+    },
+    {
+      name: 'projects_add_knowledge',
+      description: 'Copy an existing file (or directory) from disk into a project\'s knowledge/ folder so future chats in that workspace can read it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Project slug.' },
+          source: { type: 'string', description: 'Absolute path of the file or directory to copy.' },
+        },
+        required: ['slug', 'source'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, name: { type: 'string' } },
+          required: ['ok', 'name'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string; source: string }) => {
+        // Scoped: the tool runs with server rights, so only the user's own tree may be copied.
+        if (userRoot() !== '') {
+          const own = dirname(R()) + '/'
+          if (!resolve(args.source).startsWith(own)) throw new Error('source must be inside your own folder')
+        }
+        const name = await importKnowledge(R(), args.slug, args.source)
+        return { ok: true, name }
+      },
+    },
+    {
+      name: 'projects_add_note',
+      description: "Add one memory to a project's memory (AGENTS.local.md, auto-loaded into every chat in that project). Use proactively whenever you learn a lasting fact, decision, or user preference about the project. Don't add duplicates; use projects_set_memory to fix stale ones.",
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Project slug from projects_list.' },
+          text: { type: 'string', description: 'The memory (one line, max 2000 chars).' },
+        },
+        required: ['slug', 'text'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, notes: { type: 'string' } },
+          required: ['ok', 'notes'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string; text: string }) => {
+        const notes = await appendNote(R(), args.slug, args.text)
+        return { ok: true, notes }
+      },
+    },
+    {
+      name: 'projects_set_memory',
+      description: "Replace a project's whole memory list (AGENTS.local.md body; the header is kept). Use to correct, merge, or remove wrong or outdated memories. Pass every bullet you want to keep, one '- ' line each. Returns the saved memory.",
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Project slug from projects_list.' },
+          text: { type: 'string', description: "Full new memory body: markdown bullets, one per line (max 20000 chars). Empty clears it." },
+        },
+        required: ['slug', 'text'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, notes: { type: 'string' } },
+          required: ['ok', 'notes'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string; text: string }) => {
+        const notes = await setNotes(R(), args.slug, args.text)
+        return { ok: true, notes }
+      },
+    },
+    {
+      name: 'projects_delete',
+      description: 'Delete a dsh-project: removes its folder (instructions, knowledge files) and metadata. Existing sessions are kept.',
+      parameters: {
+        type: 'object',
+        properties: { slug: { type: 'string', description: 'Project slug to delete.' } },
+        required: ['slug'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' } },
+          required: ['ok'],
+        },
+        render,
+      },
+      execute: async (args: { slug: string }) => {
+        await deleteProject(R(), args.slug)
+        return { ok: true }
+      },
+    },
+  ]
+}

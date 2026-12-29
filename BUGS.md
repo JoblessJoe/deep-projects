@@ -181,3 +181,7 @@ extra esbuild entry `lib/search-worker.js`), 60 s timeout, one job at a time per
 root. Chunks now ~1000 chars with 200 overlap, cut at whitespace. `skipped` is
 `{count, examples}`; `pdftotext` maxBuffer 64 MB. Result gains `reindexed`.
 Tests: `scripts/test-search.mjs`. ✅ FIXED
+
+## 2026-12-29 — mu-1 refactor (no behaviour change)
+
+src/index.ts split into scope/http/uploads/routes/tools; routes take `handle(request, root)`, root resolved once in `dispatch`; /move is in the route table. Same exports, all tests unchanged.

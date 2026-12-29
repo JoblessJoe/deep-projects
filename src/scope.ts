@@ -1,0 +1,51 @@
+// Per-user scoping: which projects root a request or an agent works on.
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+export function projectsRoot(): string {
+  return process.env.DSH_PROJECTS_ROOT?.trim() || join(homedir(), 'deep-projects')
+}
+
+// Per-user scoping (optional): with DSH_PROJECTS_USER_ROOT set, a request carrying the
+// `x-dshpw-user` header (set by the dsh-passwords gateway for sub-users, stripped from
+// client input) works on <userRoot>/<name>/projects instead of the shared root. Agent tools
+// follow the chat: a chat whose working directory lives under <userRoot>/<name>/ uses that
+// user's projects; any other chat gets NO projects access (never the shared root). Names
+// are validated; nothing user-supplied is ever used as a path.
+export const USER_NAME_RE = /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,63}$/
+
+export function userRoot(): string {
+  return process.env.DSH_PROJECTS_USER_ROOT?.trim() ?? ''
+}
+
+export function userProjectsRoot(name: string): string {
+  return join(userRoot(), name, 'projects')
+}
+
+/** Malformed sub-user identity header. Callers answer 403 — never the shared root. */
+export class InvalidUserError extends Error {
+  constructor() { super('invalid user'); this.name = 'InvalidUserError' }
+}
+
+/** Projects root for one HTTP request. Throws InvalidUserError on a malformed sub-user header. */
+export function rootForRequest(request: Request, base: string): string {
+  const name = request.headers.get('x-dshpw-user')?.trim() ?? ''
+  if (userRoot() === '' || name === '') return base
+  // A sub-user header that is not a valid name must never fall back to the shared root.
+  if (!USER_NAME_RE.test(name)) throw new InvalidUserError()
+  return userProjectsRoot(name)
+}
+
+/** Projects root for an agent, from where its chat lives.
+ *  With per-user scoping on, a chat outside <userRoot>/ (or without a cwd) yields null:
+ *  its agent tools must refuse, never fall back to the shared root. */
+export function rootForCwd(cwd: string | undefined, base: string): string | null {
+  const ur = userRoot()
+  if (ur === '') return base
+  if (!cwd) return null
+  cwd = resolve(cwd) // collapse `..` and `//` before the prefix test
+  const prefix = resolve(ur) + '/'
+  if (!cwd.startsWith(prefix)) return null
+  const name = cwd.slice(prefix.length).split('/')[0] ?? ''
+  return USER_NAME_RE.test(name) ? userProjectsRoot(name) : null
+}
