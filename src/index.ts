@@ -22,7 +22,7 @@ import { buildTools } from './tools.js'
 // Re-export the core so the test suite can drive it directly (and so the
 // route layer stays the only consumer of dsh ctx).
 export * from './core.js'
-export { InvalidUserError, rootForRequest, rootForCwd } from './scope.js'
+export { InvalidUserError, USER_NAME_RE, rootForRequest, rootForCwd } from './scope.js'
 export { buildRoutes, routeTable, dispatch, handleMove } from './routes.js'
 export { buildTools } from './tools.js'
 

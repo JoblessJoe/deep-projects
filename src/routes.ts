@@ -9,6 +9,7 @@ import {
 } from './core.js'
 import { json, fail, parse } from './http.js'
 import { activeParts, knowledgeUpload } from './uploads.js'
+import { auditRoute, peekBody } from './audit.js'
 import { InvalidUserError, rootForRequest, rootForCwd, liveCwds, chatsInProject } from './scope.js'
 
 export type Route = { path: string; methods: string[]; handle: (request: Request, root: string) => Promise<Response>; ownRoot?: boolean }
@@ -324,7 +325,10 @@ export async function handleMove(ctx: any, request: Request, root: string): Prom
 /** Route wrapper: resolve the request's (per-user) root once and map errors to responses. */
 export async function dispatch(request: Request, route: Route, root: string): Promise<Response> {
   try {
-    return await route.handle(request, route.ownRoot ? root : rootForRequest(request, root))
+    const peek = peekBody(request) // audit needs small JSON bodies after the handler consumed them
+    const res = await route.handle(request, route.ownRoot ? root : rootForRequest(request, root))
+    await auditRoute(request, res, peek)
+    return res
   } catch (error) {
     // A malformed sub-user header is a client error (403), not a server error.
     if (error instanceof InvalidUserError) {

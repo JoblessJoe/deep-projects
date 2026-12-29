@@ -19,6 +19,13 @@ export function describe(error: unknown): string {
 export const LOG_FILE = join(homedir(), '.dsh', 'logs', 'deep-projects.log')
 export const LOG_MAX_BYTES = 1024 * 1024
 
+/** Append a line, rotating to <file>.1 past 1 MB. Throws on I/O failure (callers swallow). */
+export function appendRotating(file: string, line: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  try { if (statSync(file).size > LOG_MAX_BYTES) renameSync(file, file + '.1') } catch { /* no log yet */ }
+  appendFileSync(file, line)
+}
+
 /** Log an error with route + slug context (console and ~/.dsh/logs/deep-projects.log).
  *  Never throws: logging must not turn one failure into two. */
 export function logError(request: Request | null, error: unknown): void {
@@ -31,9 +38,7 @@ export function logError(request: Request | null, error: unknown): void {
     const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
     const line = `${new Date().toISOString()} deep-projects ERROR ${where}${detail}\n`
     console.error(line.trimEnd())
-    mkdirSync(dirname(LOG_FILE), { recursive: true })
-    try { if (statSync(LOG_FILE).size > LOG_MAX_BYTES) renameSync(LOG_FILE, LOG_FILE + '.1') } catch { /* no log yet */ }
-    appendFileSync(LOG_FILE, line)
+    appendRotating(LOG_FILE, line)
   } catch { /* ignore */ }
 }
 

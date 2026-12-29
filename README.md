@@ -165,3 +165,10 @@ Limits apply per projects root (per user when scoping is on). `0` = unlimited. D
 Suggested for scoped installs: 20 GB / 50 / 5 GB. Rejections answer HTTP 413
 `{ok:false, code:'quotaExceeded', error, limit, used}`; agent tools raise the same message.
 `/list` returns `usage: {bytes, projects, limits}` (`bytes` is measured only when a byte quota is set).
+
+## Operating multi-user
+
+- **Logs:** `~/.dsh/logs/deep-projects.log` (errors) and `~/.dsh/logs/deep-projects-audit.log` (one JSON line per successful write: `ts, user, via, action, slug, detail`; names and sizes only, never file or memory text). Both rotate to `.1` at 1 MB.
+- **Removing a user:** `DSH_PROJECTS_USER_ROOT=/srv/users node scripts/purge-user.mjs <name>` shows size and project count (dry-run). Add `--apply` to move the folder to `<userRoot>/.trash/<name>-<timestamp>`; nothing is deleted.
+- **Ownership:** all user data is owned by the OS user running dsh; separation between users is enforced by the plugin, not the file system.
+- **Paths:** `/list` and `/detail` return absolute server paths (the client needs them for chat folders).
