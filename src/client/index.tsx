@@ -388,6 +388,7 @@ const CSS = `
 .dshpx-tile-icon { flex: none; width: 36px; height: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); }
 .dshpx-tile-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dshpx-tile-name { font-size: 14.5px; color: var(--dsw-alias-label-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dshpx-badge { flex: none; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--dshpx-fill); color: var(--dsw-alias-label-secondary); }
 .dshpx-tile-date { font-size: 12.5px; color: var(--dsw-alias-label-caption); }
 .dshpx-tile-pin { flex: none; color: var(--dsw-alias-label-primary); }
 .dshpx-tile-more { flex: none; display: none; }
@@ -500,6 +501,15 @@ interface ProjectRow {
   path?: string
   fileCount?: number
 }
+/** Read-only project another user shared with me (`ref` = owner:slug). */
+interface SharedRow { ref: string; owner: string; slug: string; name: string; description?: string }
+// Set from every /list response. `sharing` is absent unless the server runs with DSH_PROJECTS_SHARING=1,
+// so with sharing off none of the share UI renders.
+let sharingEnabled = false
+const isRef = (s: string | null): s is string => !!s && s.includes(':')
+// Same rule as USER_NAME_RE in src/scope.ts.
+const USER_NAME_RE = /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,63}$/
+let shareRequest: string | null = null
 interface ProjectDetail extends ProjectRow {
   goal?: string
   instructions: string
@@ -546,7 +556,9 @@ const q = (p: string) => '/api/deep-projects/' + p
 
 async function getJson(path: string): Promise<any> {
   const res = await fetch(q(path), { headers: { accept: 'application/json' } })
-  return res.json()
+  const d = await res.json()
+  if (path === 'list') sharingEnabled = d?.sharing === true
+  return d
 }
 async function postJson(path: string, body?: unknown): Promise<any> {
   const res = await fetch(q(path), {
@@ -777,7 +789,9 @@ function ProjectsPanel(): ReactNode {
   const selected = useSelection()
   return (
     <div className="dshpx-root dshpx-page">
-      {selected
+      {isRef(selected)
+        ? <SharedPage t={t} refId={selected} />
+        : selected
         ? <ProjectPage t={t} slug={selected} allSessions={allSessions} />
         : <ProjectsGrid t={t} allSessions={allSessions} />}
     </div>
@@ -806,6 +820,7 @@ function openChat(id: string): void {
 // ---------------------------------------------------------------------------
 function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): ReactNode {
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
+  const [shared, setShared] = useState<SharedRow[]>([])
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -818,7 +833,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
   const load = useCallback(() => {
     setError(null)
     getJson('list')
-      .then((d) => { setRows(Array.isArray(d?.projects) ? d.projects : []) })
+      .then((d) => { setRows(Array.isArray(d?.projects) ? d.projects : []); setShared(Array.isArray(d?.shared) ? d.shared : []) })
       .catch(() => setError(t('error.generic')))
   }, [t])
   useEffect(load, [load])
@@ -880,6 +895,25 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
           </div>
         ))}
       </div>
+
+      {sharingEnabled && !archived && shared.length > 0 && (
+        <>
+          <h2 className="dshpx-recent-h">{t('shared.title')}</h2>
+          <div className="dshpx-tiles">
+            {shared.filter(p => !f || p.name.toLowerCase().includes(f)).map(p => (
+              <div key={p.ref} className="dshpx-tile" role="button" tabIndex={0}
+                onClick={() => select(p.ref)} onKeyDown={(e) => { if (e.key === 'Enter') select(p.ref) }}>
+                <span className="dshpx-tile-icon"><ProjectIcon size={18} /></span>
+                <span className="dshpx-tile-text">
+                  <span className="dshpx-tile-name">{p.name}</span>
+                  <span className="dshpx-tile-date">{t('shared.by').replace('{owner}', p.owner)}</span>
+                </span>
+                <span className="dshpx-badge">{t('shared.badge')}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -961,7 +995,7 @@ function ModelPicker({ sessionId }: { sessionId: string }): ReactNode {
 // ---------------------------------------------------------------------------
 // Project page: breadcrumb, title, composer, recent chats | side rows
 // ---------------------------------------------------------------------------
-type SideModal = 'instructions' | 'knowledge' | 'memory' | 'edit' | null
+type SideModal = 'instructions' | 'knowledge' | 'memory' | 'edit' | 'share' | null
 function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions: SessionRow[] }): ReactNode {
   const [detail, setDetail] = useState<ProjectDetail | null>(null)
   const [notes, setNotes] = useState('')
@@ -990,6 +1024,9 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
   const checkEdit = useCallback(() => { if (editRequest === slug) { editRequest = null; setModal('edit') } }, [slug])
   useEffect(checkEdit, [checkEdit])
   useOnChanged(checkEdit)
+  const checkShare = useCallback(() => { if (shareRequest === slug) { shareRequest = null; setModal('share') } }, [slug])
+  useEffect(checkShare, [checkShare])
+  useOnChanged(checkShare)
 
   const send = async () => {
     const body = text.trim()
@@ -1078,6 +1115,7 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
               <SideRow icon={<InstructionsIcon size={16} />} label={t('page.instructions')} action={t('memory.edit')} onClick={() => setModal('instructions')} />
               <SideRow icon={<PaperclipIcon size={16} />} label={t('page.knowledge')} meta={t('page.files').replace('{n}', String(detail.knowledge.length))} action={t('note.add')} onClick={() => setModal('knowledge')} />
               <SideRow icon={<MemoryIcon size={16} />} label={t('memory.title')} meta={memCount ? String(memCount) : ''} action={t('page.view')} onClick={() => setModal('memory')} />
+              {sharingEnabled && <SideRow icon={<OpenIcon size={16} />} label={t('share.title')} action={t('share.manage')} onClick={() => setModal('share')} />}
               {detail.goal && <p className="dshpx-side-goal">{detail.goal}</p>}
               {detail.path && <p className="dshpx-path">{detail.path}</p>}
             </aside>
@@ -1087,8 +1125,9 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
 
       {detail && modal && (
         <Modal open onClose={() => setModal(null)} closeLabel={t('delete.close')} className="dshpx-modal" contentClassName="dshpx-root"
-          title={modal === 'edit' ? t('menu.edit') : modal === 'instructions' ? t('section.instructions') : modal === 'knowledge' ? t('section.knowledge') : t('memory.title')}>
+          title={modal === 'edit' ? t('menu.edit') : modal === 'share' ? t('share.title') : modal === 'instructions' ? t('section.instructions') : modal === 'knowledge' ? t('section.knowledge') : t('memory.title')}>
           {modal === 'edit' && <EditProject t={t} detail={detail} onDone={() => setModal(null)} />}
+          {modal === 'share' && <ShareDialog t={t} slug={detail.slug} />}
           {modal === 'instructions' && <InstructionsEditor t={t} detail={detail} onChange={load} />}
           {modal === 'knowledge' && <KnowledgeFiles t={t} detail={detail} onChange={load} />}
           {modal === 'memory' && <Memory t={t} slug={detail.slug} notes={notes} onSaved={setNotes} />}
@@ -1106,6 +1145,135 @@ function SideRow({ icon, label, meta, action, onClick }: { icon: ReactNode; labe
       {meta && <span className="dshpx-side-item-meta">{meta}</span>}
       <span className="dshpx-side-item-action">{action}</span>
     </button>
+  )
+}
+
+/** Owner dialog: list members, add by user name, remove. Server enforces; client validates the name shape. */
+function ShareDialog({ t, slug }: { t: T; slug: string }): ReactNode {
+  const [members, setMembers] = useState<string[] | null>(null)
+  const [name, setName] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const path = 'share?slug=' + encodeURIComponent(slug)
+  useEffect(() => {
+    getJson(path).then(d => { if (d?.ok) setMembers(d.members.map((m: { user: string }) => m.user)); else setErr(d?.error ?? t('share.failed')) })
+      .catch(() => setErr(t('share.failed')))
+  }, [path, t])
+  const change = async (user: string, role: 'read' | null) => {
+    setBusy(true); setErr(null)
+    const d = await postJson(path, { user, role }).catch(() => null)
+    setBusy(false)
+    if (d?.ok) { setMembers(d.members.map((m: { user: string }) => m.user)); if (role) setName('') }
+    else setErr(d?.error ?? t('share.failed'))
+  }
+  const user = name.trim()
+  const valid = USER_NAME_RE.test(user)
+  return (
+    <div className="dshpx-head dshpx-edit">
+      <p className="dshpx-hint">{t('share.hint')}</p>
+      <div className="dshpx-label">{t('share.members')}
+        {members === null ? <span className="dshpx-muted">{t('loading')}</span> : members.length === 0 ? <span className="dshpx-muted">{t('share.none')}</span> : (
+          <ul className="dshpx-files">
+            {members.map(u => (
+              <li key={u} className="dshpx-file">
+                <span className="dshpx-file-name">{u}</span>
+                <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" disabled={busy} onClick={() => void change(u, null)}>{t('share.remove')}</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <label className="dshpx-label">{t('share.user')}
+        <div className="dshpx-input-row">
+          <input className="dshpx-input" value={name} maxLength={64} autoFocus onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && valid && !busy) void change(user, 'read') }} />
+          <button className="dshpx-btn dshpx-btn-primary dshpx-btn-sm" disabled={!valid || busy} onClick={() => void change(user, 'read')}>{t('share.add')}</button>
+        </div>
+      </label>
+      {user && !valid && <span className="dshpx-err">{t('share.invalid')}</span>}
+      {err && <span className="dshpx-err">{err}</span>}
+    </div>
+  )
+}
+
+/** Read-only view of a project shared with me: goal, instructions, memory, file names. No edit, no chat. */
+function SharedPage({ t, refId }: { t: T; refId: string }): ReactNode {
+  const [detail, setDetail] = useState<ProjectDetail | null>(null)
+  const [notes, setNotes] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const load = useCallback(() => {
+    setError(null)
+    const r = encodeURIComponent(refId)
+    Promise.all([getJson('detail?slug=' + r), getJson('notes?slug=' + r)])
+      .then(([d, n]) => {
+        if (d?.ok && d.project) { setDetail(d.project); setNotes(n?.notes ?? '') }
+        else setError(d?.code === 'notFound' ? t('shared.gone') : t('error.generic'))
+      })
+      .catch(() => setError(t('error.generic')))
+  }, [refId, t])
+  useEffect(load, [load])
+  useOnChanged(load)
+  const lines = notes.split('\n').filter(l => l.trim())
+  return (
+    <>
+      <div className="dshpx-crumbs">
+        <button type="button" className="dshpx-icon-btn dshpx-back" title={t('detail.back')} aria-label={t('detail.back')} onClick={() => select(null)}><BackIcon size={16} /></button>
+        <button type="button" className="dshpx-crumb" onClick={() => select(null)}>{t('tree.title')}</button>
+        <span className="dshpx-crumb-sep">/</span>
+        <span className="dshpx-crumb dshpx-crumb-cur">{detail?.name ?? refId}</span>
+      </div>
+      <div className="dshpx-page-inner">
+        {error && <ErrorBox t={t} message={error} onRetry={load} />}
+        {!error && detail === null && <p className="dshpx-muted">{t('loading')}</p>}
+        {!error && detail !== null && (
+          <div className="dshpx-grid">
+            <div className="dshpx-head">
+              <div className="dshpx-head-row">
+                <h1 className="dshpx-h1">{detail.name}</h1>
+                <div className="dshpx-head-actions">
+                  <span className="dshpx-badge">{t('shared.badge')}</span>
+                  <button className="dshpx-btn dshpx-btn-primary dshpx-btn-sm" type="button" disabled title={t('shared.noChat')}>
+                    <NewChatIcon size={14} />{t('detail.newChat')}
+                  </button>
+                </div>
+              </div>
+              <p className="dshpx-desc">{t('shared.by').replace('{owner}', refId.slice(0, refId.indexOf(':')))}{detail.description ? ' · ' + detail.description : ''}</p>
+              {detail.goal && <div className="dshpx-goal"><span className="dshpx-goal-label">{t('goal.title')}</span><p>{detail.goal}</p></div>}
+            </div>
+            <section className="dshpx-card">
+              <h2 className="dshpx-h2">{t('section.instructions')}</h2>
+              {detail.instructions ? <p className="dshpx-side-goal" style={{ margin: 0 }}>{detail.instructions}</p> : <p className="dshpx-muted">{t('page.notSet')}</p>}
+            </section>
+            <section className="dshpx-card">
+              <h2 className="dshpx-h2">{t('memory.title')}</h2>
+              {lines.length === 0 ? <p className="dshpx-muted">{t('note.empty')}</p> : (
+                <ul className="dshpx-notes">
+                  {lines.map((l, i) => {
+                    const h = /^(#{1,6})\s+(.*)$/.exec(l)
+                    return h ? <li key={i} className={`dshpx-note-h dshpx-note-h${Math.min(h[1].length, 4)}`}>{h[2]}</li>
+                      : <li key={i} className="dshpx-note">{l.replace(/^[-*]\s+/, '')}</li>
+                  })}
+                </ul>
+              )}
+            </section>
+            <section className="dshpx-card">
+              <h2 className="dshpx-h2">{t('section.knowledge')}</h2>
+              {detail.knowledge.length === 0 ? <p className="dshpx-muted">{t('page.files').replace('{n}', '0')}</p> : (
+                <ul className="dshpx-files">
+                  {detail.knowledge.map(f => (
+                    <li key={f.name} className="dshpx-file">
+                      <DocIcon size={15} />
+                      <span className="dshpx-file-name" title={f.name}>{f.dir ? f.name + '/' : f.name}</span>
+                      <span className="dshpx-file-size">{formatBytes(f.size)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
+    </>
   )
 }
 
@@ -2469,6 +2637,8 @@ function applyInner(ctx: ClientContext): void {
         run: () => { if (p.path) void startProjectChat(p.path) } },
       { id: 'edit', label: t('menu.edit'), icon: { key: 'deep-projects.edit' }, separatorBefore: true,
         run: () => { editRequest = p.slug; showProject(p.slug); notifyChanged() } },
+      ...(sharingEnabled ? [{ id: 'share', label: t('share.action'), icon: { key: 'deep-projects.open' },
+        run: () => { shareRequest = p.slug; showProject(p.slug); notifyChanged() } }] : []),
       ...(p.archived ? [] : [{ id: 'pin', label: p.starred ? t('row.unpin') : t('row.pin'), icon: { key: p.starred ? 'deep-projects.unpin' : 'deep-projects.pin' },
         run: async () => { await postJson('star?slug=' + encodeURIComponent(p.slug), { starred: !p.starred }); notifyChanged() } }]),
       { id: 'archive', label: p.archived ? t('menu.unarchive') : t('menu.archive'), icon: { key: p.archived ? 'deep-projects.unarchive' : 'deep-projects.archive' },

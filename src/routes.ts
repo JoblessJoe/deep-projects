@@ -46,7 +46,7 @@ export function routeTable(deps: Deps): Route[] {
         })
         gcRootLazy(root, (e) => console.error('[deep-projects] gc failed', e))
         const me = sharingOn() ? userOfRoot(root) : null
-        return json({ ok: true, projects, usage: await usageInfo(root, projects.length), ...(me ? { shared: await sharedWithMe(me) } : {}) })
+        return json({ ok: true, projects, usage: await usageInfo(root, projects.length), ...(sharingOn() ? { sharing: true } : {}), ...(me ? { shared: await sharedWithMe(me) } : {}) })
       },
     },
     {

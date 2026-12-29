@@ -38,6 +38,7 @@ await writeFile(join(aroot, 'p', 'knowledge', 'doc.md'), 'the quick zebra jumps'
 
 // before sharing: nobody else sees it
 eq('pre bob detail 404', (await bob.get(`${P}/detail?slug=alice:p`)).status, 404)
+eq('list tells the client sharing is on', (await bob.get(`${P}/list`)).data.sharing, true)
 eq('pre bob list shared empty', (await bob.get(`${P}/list`)).data.shared, [])
 await throws('pre bob tool read refuses', () => bob.tools.projects_read({ slug: 'alice:p' }))
 
