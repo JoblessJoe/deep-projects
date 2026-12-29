@@ -100,8 +100,8 @@ eq('after revoke list empty', (await bob.get(`${P}/list`)).data.shared, [])
 
 // owner keeps working normally (quota/audit paths untouched)
 check('alice still writes', (await alice.post(`${P}/note?slug=p`, { text: 'more' })).status === 200)
-const audit = await readFile(join(tmp, 'home', '.dsh', 'logs', 'deep-projects-audit.log'), 'utf8')
-check('audit has share + no bob entries', audit.includes('"action":"share"') && !audit.includes('"user":"bob","via"'), audit)
+const audit = await readFile(join(tmp, 'home', '.dsh', 'logs', 'deep-projects-audit.alice.log'), 'utf8')
+check('audit has share + no bob entries', audit.includes('"action":"share"') && !audit.includes('"user":"sub:bob"') && !(await stat(join(tmp, 'home', '.dsh', 'logs', 'deep-projects-audit.bob.log')).catch(() => null)), audit)
 
 // sharing off: ':' slugs behave as before, no shared field
 process.env.DSH_PROJECTS_SHARING = '0'
