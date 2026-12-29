@@ -2,6 +2,7 @@
 // Covers rootForRequest / rootForCwd / the tools' refusal path. Run: node scripts/test-scoping.mjs
 import { rootForRequest, rootForCwd, buildTools, InvalidUserError } from '../lib/index.js'
 import { join } from 'node:path'
+import { createHmac } from 'node:crypto'
 import { tmpdir } from 'node:os'
 
 let failures = 0
@@ -57,6 +58,26 @@ await throws('scoped-out chat: projects_delete refuses', () => del.execute({ slu
 // backwards compat: a plain string root still works
 const plain = buildTools(BASE)
 eq('buildTools(string) still accepted', typeof plain.find((t) => t.name === 'projects_list').execute, 'function')
+
+// --- signed header (DSH_PROJECTS_HEADER_SECRET) ---------------------------------
+process.env.DSH_PROJECTS_USER_ROOT = UR
+process.env.DSH_PROJECTS_HEADER_SECRET = 's3cret'
+const sig = (name, minuteOffset = 0, secret = 's3cret') =>
+  createHmac('sha256', secret).update(`${name}\n${Math.floor(Date.now() / 60000) + minuteOffset}`).digest('hex')
+const signed = (name, s) => req({ 'x-dshpw-user': name, ...(s ? { 'x-dshpw-sig': s } : {}) })
+const rejects = (name, r) => { try { rootForRequest(r, BASE); fail(name, 'no throw') } catch (e) { e instanceof InvalidUserError ? ok(name) : fail(name, String(e)) } }
+eq('sig: good sig ok', rootForRequest(signed('alice', sig('alice')), BASE), join(UR, 'alice', 'projects'))
+eq('sig: previous minute ok', rootForRequest(signed('alice', sig('alice', -1)), BASE), join(UR, 'alice', 'projects'))
+eq('sig: next minute ok', rootForRequest(signed('alice', sig('alice', 1)), BASE), join(UR, 'alice', 'projects'))
+rejects('sig: missing sig -> 403', signed('alice'))
+rejects('sig: wrong secret -> 403', signed('alice', sig('alice', 0, 'other')))
+rejects('sig: sig for another name -> 403', signed('alice', sig('bob')))
+rejects('sig: stale minute (-2) -> 403', signed('alice', sig('alice', -2)))
+rejects('sig: future minute (+2) -> 403', signed('alice', sig('alice', 2)))
+rejects('sig: garbage sig -> 403', signed('alice', 'zz'))
+eq('sig: no user header -> base (owner)', rootForRequest(req(), BASE), BASE)
+delete process.env.DSH_PROJECTS_HEADER_SECRET
+eq('sig: secret unset -> header trusted', rootForRequest(signed('alice'), BASE), join(UR, 'alice', 'projects'))
 
 console.log(failures === 0 ? '\nALL SCOPING TESTS PASSED' : `\n${failures} SCOPING TEST(S) FAILED`)
 process.exit(failures === 0 ? 0 : 1)

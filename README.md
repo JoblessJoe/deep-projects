@@ -172,3 +172,10 @@ Suggested for scoped installs: 20 GB / 50 / 5 GB. Rejections answer HTTP 413
 - **Removing a user:** `DSH_PROJECTS_USER_ROOT=/srv/users node scripts/purge-user.mjs <name>` shows size and project count (dry-run). Add `--apply` to move the folder to `<userRoot>/.trash/<name>-<timestamp>`; nothing is deleted.
 - **Ownership:** all user data is owned by the OS user running dsh; separation between users is enforced by the plugin, not the file system.
 - **Paths:** `/list` and `/detail` return absolute server paths (the client needs them for chat folders).
+
+**Signed header (optional hardening).** Set the same random `DSH_PROJECTS_HEADER_SECRET` in dsh-passwords and in dsh.
+The gateway then also sends `x-dshpw-sig` = hex HMAC-SHA256(secret, `<name>\n<unixMinute>`); dsh accepts the current,
+previous or next minute and answers 403 to a request with `x-dshpw-user` but a missing or wrong signature, so a local
+process hitting dsh's port directly cannot impersonate a user. Rollout: set it on the gateway first, then on dsh
+(the other way round, everything 403s). Rollback: unset it on dsh. Unset = header trusted as before.
+`node scripts/sign-check.mjs <name>` prints a valid header pair for curl tests.

@@ -1,5 +1,6 @@
 // Per-user scoping: which projects root a request or an agent works on.
 import { homedir } from 'node:os'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { join, resolve } from 'node:path'
 
 export function projectsRoot(): string {
@@ -33,6 +34,17 @@ export function rootForRequest(request: Request, base: string): string {
   if (userRoot() === '' || name === '') return base
   // A sub-user header that is not a valid name must never fall back to the shared root.
   if (!USER_NAME_RE.test(name)) throw new InvalidUserError()
+  // Optional HMAC check (DSH_PROJECTS_HEADER_SECRET): sig = hex HMAC-SHA256(secret, name+"\n"+unixMinute), +-1 minute.
+  const secret = process.env.DSH_PROJECTS_HEADER_SECRET ?? ''
+  if (secret !== '') {
+    const got = Buffer.from(request.headers.get('x-dshpw-sig')?.trim() ?? '')
+    const minute = Math.floor(Date.now() / 60000)
+    const good = [minute, minute - 1, minute + 1].some((m) => {
+      const want = Buffer.from(createHmac('sha256', secret).update(`${name}\n${m}`).digest('hex'))
+      return want.length === got.length && timingSafeEqual(want, got)
+    })
+    if (!good) throw new InvalidUserError()
+  }
   return userProjectsRoot(name)
 }
 
