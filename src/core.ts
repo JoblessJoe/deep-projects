@@ -50,6 +50,30 @@ async function writeFile(path: string, data: string): Promise<void> {
   await rename(tmp, path)
 }
 
+/** Max size of AGENTS.md written via route or tool (it loads into every chat). Existing larger files still load. */
+export const INSTRUCTIONS_MAX = 32 * 1024
+export const instructionsTooLarge = (): string =>
+  `instructions too large (max ${INSTRUCTIONS_MAX / 1024} KB): move bulk text into knowledge/ files`
+
+const HISTORY_DIR = '.history'
+const HISTORY_KEEP = 10
+
+/** Copy <project>/<name> to <project>/.history/<name>.<timestamp> (newest 10 kept) before an overwrite.
+ *  Call inside withRootLock. No-op when the file does not exist yet. */
+export async function snapshotFile(root: string, slug: string, name: string): Promise<void> {
+  assertSlug(slug)
+  const src = join(root, slug, name)
+  try { await stat(src) } catch { return }
+  const dir = join(root, slug, HISTORY_DIR)
+  await mkdir(dir, { recursive: true })
+  const base = `${name}.${new Date().toISOString().replace(/[:.]/g, '-')}`
+  let dest = join(dir, base)
+  for (let i = 1; await stat(dest).then(() => true, () => false); i++) dest = join(dir, `${base}-${i}`) // same-ms overwrite
+  await cp(src, dest)
+  const old = (await readdir(dir)).filter(f => f.startsWith(name + '.')).sort()
+  for (const f of old.slice(0, Math.max(0, old.length - HISTORY_KEEP))) await rm(join(dir, f), { force: true })
+}
+
 const STATE_NAME = '.projects.json'
 const AGENTS_NAME = 'AGENTS.md'
 const KNOWLEDGE_DIR = 'knowledge'
@@ -155,7 +179,11 @@ async function setNotesUnlocked(root: string, slug: string, text: string): Promi
 
 /** Replace the whole memory body (header and goal are kept). Returns the body. */
 export async function setNotes(root: string, slug: string, text: string): Promise<string> {
-  return withRootLock(root, () => setNotesUnlocked(root, slug, text))
+  return withRootLock(root, async () => {
+    await readMemory(root, slug) // validates slug/project before touching .history
+    await snapshotFile(root, slug, MEMORY_NAME)
+    return setNotesUnlocked(root, slug, text)
+  })
 }
 
 /** Read the project goal ('' when unset). */
@@ -169,20 +197,21 @@ export async function setGoal(root: string, slug: string, text: string): Promise
     const { path, body } = await readMemory(root, slug)
     const goal = stripMarkers(text).trim()
     if (goal.length > GOAL_MAX) throw new Error(`goal too long (max ${GOAL_MAX} chars)`)
+    await snapshotFile(root, slug, MEMORY_NAME)
     await writeMemory(path, goal, body.trim())
     return goal
   })
 }
 
-/** Append one dated memory bullet. Returns the full memory body. */
-export async function appendNote(root: string, slug: string, text: string): Promise<string> {
+/** Append one dated memory bullet (tagged "agent" when written by a tool). Returns the full memory body. */
+export async function appendNote(root: string, slug: string, text: string, source: 'agent' | 'user' = 'user'): Promise<string> {
   return withRootLock(root, async () => {
     const body = stripMarkers(text).trim().replace(/\s+/g, ' ')
     if (!body) throw new Error('empty note')
     if (body.length > 2000) throw new Error('note too long (max 2000 chars)')
     const existing = (await readMemory(root, slug)).body.trimEnd()
     const stamp = new Date().toISOString().slice(0, 10)
-    return setNotesUnlocked(root, slug, (existing ? existing + '\n' : '') + `- ${body} _(${stamp})_`)
+    return setNotesUnlocked(root, slug, (existing ? existing + '\n' : '') + `- ${body} _(${source === 'agent' ? 'agent, ' : ''}${stamp})_`)
   })
 }
 
@@ -424,7 +453,11 @@ export async function setInstructions(root: string, slug: string, text: string):
   assertSlug(slug)
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
-  await writeFile(join(root, slug, AGENTS_NAME), text)
+  if (text.length > INSTRUCTIONS_MAX) throw new Error(instructionsTooLarge())
+  await withRootLock(root, async () => {
+    await snapshotFile(root, slug, AGENTS_NAME)
+    await writeFile(join(root, slug, AGENTS_NAME), text)
+  })
 }
 
 /** Patch name and/or description (description also lives in README.md). */

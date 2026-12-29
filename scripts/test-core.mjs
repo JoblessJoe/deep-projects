@@ -311,4 +311,33 @@ await test('goal markers in user text never reach disk', async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+await test('segment 3: snapshots, provenance, delete guard, instructions cap', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Safe', '')
+  const hist = join(root, slug, '.history')
+  for (let i = 0; i < 13; i++) await mod.setInstructions(root, slug, '# v' + i)
+  const snaps = (await readdir(hist)).filter(f => f.startsWith('AGENTS.md.'))
+  assert.equal(snaps.length, 10, 'pruned to 10')
+  const newest = snaps.sort().at(-1)
+  assert.equal(await readFile(join(hist, newest), 'utf8'), '# v11', 'newest snapshot = previous content')
+  await setNotes(root, slug, '- a'); await setNotes(root, slug, '- b'); await setNotes(root, slug, '- c')
+  assert.ok((await readdir(hist)).filter(f => f.startsWith('AGENTS.local.md.')).length >= 2, 'memory snapshots')
+  assert.ok(!(await getProject(root, slug)).knowledge.some(k => k.name.startsWith('.')), 'history not listed')
+  // provenance
+  const tools = Object.fromEntries(mod.buildTools(root, () => [join(root, slug, 'sub')]).map(t => [t.name, t]))
+  assert.match((await tools.projects_add_note.execute({ slug, text: 'by agent' })).notes, /by agent _\(agent, \d{4}-\d\d-\d\d\)_/)
+  assert.match(await appendNote(root, slug, 'by user'), /by user _\(\d{4}-\d\d-\d\d\)_/)
+  // delete guard
+  await assert.rejects(tools.projects_delete.execute({ slug }), /confirm/)
+  await assert.rejects(tools.projects_delete.execute({ slug, confirm: true }), /working inside/)
+  const other = Object.fromEntries(mod.buildTools(root, () => ['/elsewhere']).map(t => [t.name, t]))
+  assert.deepEqual(await other.projects_delete.execute({ slug, confirm: true }), { ok: true })
+  // cap
+  const b = await createProject(root, 'Cap', '')
+  await mod.setInstructions(root, b.slug, 'x'.repeat(31 * 1024))
+  await assert.rejects(mod.setInstructions(root, b.slug, 'x'.repeat(33 * 1024)), /32 KB.*knowledge/)
+  await assert.rejects(tools.projects_update.execute({ slug: b.slug, instructions: 'x'.repeat(33 * 1024) }), /32 KB/)
+  await rm(root, { recursive: true, force: true })
+})
+
 console.log(process.exitCode ? 'CORE TESTS: FAILURES' : `ALL ${passed} CORE TESTS PASSED`)

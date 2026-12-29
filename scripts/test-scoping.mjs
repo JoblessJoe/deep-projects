@@ -53,7 +53,7 @@ const tools = buildTools(() => null)
 const list = tools.find((t) => t.name === 'projects_list')
 await throws('scoped-out chat: projects_list refuses', () => list.execute({}))
 const del = tools.find((t) => t.name === 'projects_delete')
-await throws('scoped-out chat: projects_delete refuses', () => del.execute({ slug: 'x' }))
+await throws('scoped-out chat: projects_delete refuses', () => del.execute({ slug: 'x', confirm: true }))
 // backwards compat: a plain string root still works
 const plain = buildTools(BASE)
 eq('buildTools(string) still accepted', typeof plain.find((t) => t.name === 'projects_list').execute, 'function')

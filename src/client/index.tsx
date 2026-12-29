@@ -1640,7 +1640,7 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
   const remove = async () => {
     if (!detail) return
     if (!await confirmDelete(detail.name)) return
-    await postJson('delete?slug=' + encodeURIComponent(detail.slug)).catch(() => {})
+    await postJson('delete?force=1&slug=' + encodeURIComponent(detail.slug)).catch(() => {})
     select(null)
     notifyChanged()
   }
@@ -2476,7 +2476,7 @@ function applyInner(ctx: ClientContext): void {
       { id: 'delete', label: t('detail.delete'), icon: { key: 'deep-projects.delete' }, danger: true, separatorBefore: true,
         run: async () => {
           if (!await confirmDelete(p.name)) return
-          await postJson('delete?slug=' + encodeURIComponent(p.slug))
+          await postJson('delete?force=1&slug=' + encodeURIComponent(p.slug))
           if (selectedSlug === p.slug) select(null)
           notifyChanged()
         } },

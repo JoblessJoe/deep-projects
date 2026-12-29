@@ -68,6 +68,7 @@ Each project is a plain folder:
   AGENTS.local.md   goal + memory
   README.md         description
   knowledge/        your project files (folders and unpacked zips included)
+  .history/         last 10 versions of AGENTS.md / AGENTS.local.md (restore by copying back)
 ```
 
 dsh already loads `AGENTS.md` and `AGENTS.local.md` from a chat's working folder. Chats started from a project run in that folder, so the goal, memory and instructions reach the model **natively, with no prompt injection**. Everything is plain markdown: read it, edit it by hand, or commit it to git.
@@ -87,7 +88,7 @@ dsh already loads `AGENTS.md` and `AGENTS.local.md` from a chat's working folder
 | `projects_set_memory` | Rewrite the memory list (fix, merge or remove entries) |
 | `projects_search_knowledge` | Keyword search (BM25) over the project's md, txt, html and PDF files; returns the best passages with file names |
 | `projects_add_knowledge` | Copy a file or folder from disk into the project files |
-| `projects_delete` | Delete a project (its chats are kept) |
+| `projects_delete` | Delete a project (its chats are kept; needs `confirm`, refused while a chat works inside it) |
 
 The memory file tells agents to keep it current, so they record new facts without being asked.
 
