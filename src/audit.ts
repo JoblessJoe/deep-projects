@@ -18,7 +18,7 @@ export function auditTool(root: string, action: string, slug: string, detail: Re
   audit(name, 'tool', action, slug, detail)
 }
 
-const PEEK = new Set(['rename', 'star', 'archive', 'move'])
+const PEEK = new Set(['rename', 'star', 'archive', 'move', 'share'])
 const last = (request: Request) => new URL(request.url).pathname.split('/').pop() ?? ''
 
 /** Clone the (small JSON) body of routes whose audit detail lives in it, before the handler eats it. */
@@ -54,6 +54,7 @@ export async function auditRoute(request: Request, res: Response, peek: Request 
       case 'knowledge-delete': return w('knowledge-delete', { name: q.get('name') })
       case 'knowledge-upload': return out?.done === true ? w('knowledge-upload', { name: out.name ?? q.get('name') }) : undefined
       case 'move': return w('move', { to: body.slug ?? null })
+      case 'share': return w('share', { user: body.user, role: body.role })
     }
   } catch { /* never throw into the request */ }
 }
