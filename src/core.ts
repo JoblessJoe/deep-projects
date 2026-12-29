@@ -10,9 +10,9 @@
 //   <root>/.projects.json  — cache: [{slug, name, description, starred, createdAt}]
 
 import {
-  mkdir, rm, readdir, readFile, writeFile as rawWriteFile, stat, lstat, cp, rename,
+  mkdir, rm, realpath, readdir, readFile, writeFile as rawWriteFile, stat, lstat, cp, rename,
 } from 'node:fs/promises'
-import { join, basename } from 'node:path'
+import { join, basename, dirname } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { createHash } from 'node:crypto'
 import { checkQuota, checkFileSize, checkProjectCount, invalidateUsage, rootUsage, limits } from './quota.js'
@@ -527,6 +527,14 @@ export function validKnowledgeName(name: unknown): name is string {
   return typeof name === 'string' && !!name && !/[\\\0]/.test(name) && name.split('/').every(x => x && !x.startsWith('.'))
 }
 
+/** A (symlinked) folder inside knowledge/ must not lead out of the project: realpath the directory. */
+export async function assertInsideKnowledge(root: string, slug: string, dir: string): Promise<void> {
+  const base = await realpath(join(root, slug, KNOWLEDGE_DIR)).catch(() => null)
+  if (base === null) return // no knowledge dir yet: nothing to escape through
+  const real = await realpath(dir).catch(() => null)
+  if (real !== null && real !== base && !real.startsWith(base + '/')) throw new Error('invalid file name')
+}
+
 export async function deleteKnowledge(
   root: string, slug: string, name: string,
 ): Promise<void> {
@@ -534,7 +542,9 @@ export async function deleteKnowledge(
   const rec = (await listProjects(root)).find(r => r.slug === slug)
   if (!rec) throw new Error('no such project')
   if (!validKnowledgeName(name)) throw new Error('invalid file name')
-  await rm(join(root, slug, KNOWLEDGE_DIR, ...name.split('/')), { recursive: true, force: true })
+  const target = join(root, slug, KNOWLEDGE_DIR, ...name.split('/'))
+  await assertInsideKnowledge(root, slug, dirname(target))
+  await rm(target, { recursive: true, force: true })
   invalidateUsage(root)
 }
 
@@ -588,8 +598,8 @@ const lastGc = new Map<string, number>()
 export async function gcRoot(root: string): Promise<void> {
   const week = Date.now() - 7 * 86400_000
   for (const t of await readdir(join(root, '.trash')).catch(() => [] as string[])) {
-    const st = await stat(join(root, '.trash', t)).catch(() => null)
-    if (st && st.mtimeMs < Date.now() - 14 * 86400_000) await rm(join(root, '.trash', t), { recursive: true, force: true })
+    const at = Number(/-(\d{10,})$/.exec(t)?.[1]) // deletion time is in the name (rename keeps the old mtime)
+    if (at && at < Date.now() - 14 * 86400_000) await rm(join(root, '.trash', t), { recursive: true, force: true })
   }
   for (const slug of await readdir(root).catch(() => [] as string[])) {
     if (!isValidSlug(slug)) continue

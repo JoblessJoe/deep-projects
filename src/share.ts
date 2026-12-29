@@ -50,7 +50,9 @@ export async function roleFor(user: string, owner: string, slug: string): Promis
 export async function resolveShared(user: string | null, ref: string): Promise<{ root: string; slug: string; owner: string }> {
   const p = parseRef(ref)
   if (!user || !p || !(await roleFor(user, p.owner, p.slug))) throw new NotSharedError()
-  return { root: userProjectsRoot(p.owner), ...p }
+  const root = userProjectsRoot(p.owner)
+  if ((await listProjects(root)).find((r) => r.slug === p.slug)?.archived) throw new NotSharedError() // archiving hides it from members too
+  return { root, ...p }
 }
 
 /** Projects other users shared with `user`. ponytail: scans every user's projects dir; add an index if user count grows. */

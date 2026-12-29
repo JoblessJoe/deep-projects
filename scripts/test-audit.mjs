@@ -18,7 +18,7 @@ let failures = 0
 const check = (n, c, d) => { if (c) console.log('ok  ', n); else { failures++; console.log('FAIL', n, d ?? '') } }
 // per-user files: lines(user) reads one, lines() all of them
 const lines = async (user) => {
-  const files = user ? [`deep-projects-audit.${user}.log`] : (await readdir(LOGS).catch(() => [])).filter((f) => /^deep-projects-audit\..+\.log$/.test(f))
+  const files = user ? [user === 'owner' ? 'deep-projects-audit.log' : `deep-projects-audit.${user}.log`] : (await readdir(LOGS).catch(() => [])).filter((f) => /^deep-projects-audit(\..+)?\.log$/.test(f))
   return (await Promise.all(files.map((f) => readFile(join(LOGS, f), 'utf8').catch(() => '')))).join('').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 }
 const CANARY = 'CANARY-SECRET-TEXT'

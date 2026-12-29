@@ -1156,8 +1156,10 @@ function ShareDialog({ t, slug }: { t: T; slug: string }): ReactNode {
   const [busy, setBusy] = useState(false)
   const path = 'share?slug=' + encodeURIComponent(slug)
   useEffect(() => {
-    getJson(path).then(d => { if (d?.ok) setMembers(d.members.map((m: { user: string }) => m.user)); else setErr(d?.error ?? t('share.failed')) })
-      .catch(() => setErr(t('share.failed')))
+    let live = true
+    getJson(path).then(d => { if (!live) return; if (d?.ok) setMembers(d.members.map((m: { user: string }) => m.user)); else setErr(d?.error ?? t('share.failed')) })
+      .catch(() => { if (live) setErr(t('share.failed')) })
+    return () => { live = false }
   }, [path, t])
   const change = async (user: string, role: 'read' | null) => {
     setBusy(true); setErr(null)
@@ -1201,16 +1203,21 @@ function SharedPage({ t, refId }: { t: T; refId: string }): ReactNode {
   const [detail, setDetail] = useState<ProjectDetail | null>(null)
   const [notes, setNotes] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const cur = useRef(refId)
+  cur.current = refId
   const load = useCallback(() => {
     setError(null)
     const r = encodeURIComponent(refId)
+    const stale = () => cur.current !== refId // a newer project was opened meanwhile
     Promise.all([getJson('detail?slug=' + r), getJson('notes?slug=' + r)])
       .then(([d, n]) => {
+        if (stale()) return
         if (d?.ok && d.project) { setDetail(d.project); setNotes(n?.notes ?? '') }
         else setError(d?.code === 'notFound' ? t('shared.gone') : t('error.generic'))
       })
-      .catch(() => setError(t('error.generic')))
+      .catch(() => { if (!stale()) setError(t('error.generic')) })
   }, [refId, t])
+  useEffect(() => { setDetail(null); setNotes('') }, [refId])
   useEffect(load, [load])
   useOnChanged(load)
   const lines = notes.split('\n').filter(l => l.trim())

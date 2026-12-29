@@ -37,7 +37,7 @@ export async function rootUsage(root: string): Promise<number> {
   const walk = async (dir: string): Promise<void> => {
     for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       const p = join(dir, e.name)
-      if (e.isDirectory()) await walk(p)
+      if (e.isDirectory()) { if (e.name !== '.trash') await walk(p) } // deleted projects do not count
       else if (e.isFile()) bytes += (await stat(p).catch(() => null))?.size ?? 0
     }
   }
@@ -69,8 +69,9 @@ export async function checkQuota(root: string, addBytes: number, key?: string): 
 }
 
 /** Check the quota and, atomically with the check, hold `bytes` for upload `key` until release. */
-export async function reserve(root: string, key: string, bytes: number, ttl = false): Promise<void> {
+export async function reserve(root: string, key: string, bytes: number, ttl = false, alive: () => boolean = () => true): Promise<void> {
   await checkQuota(root, bytes, key)
+  if (!alive()) return // the upload ended while the check was waiting: do not re-add a reservation nobody will release
   let m = reserved.get(root)
   if (!m) reserved.set(root, m = new Map())
   m.set(key, { bytes, at: Date.now(), ttl })
@@ -85,13 +86,15 @@ export function release(root: string, key: string): void {
  *  and grows the reservation when the body is bigger than declared (no/lying content-length). */
 export function meterStream(root: string, key: string, base: number, declared: number): Transform {
   let n = 0
+  let dead = false
   return new Transform({
     transform(chunk, _enc, cb) {
       n += chunk.length
       try { checkFileSize(base + n) } catch (e) { return cb(e as Error) }
       if (n <= declared) return cb(null, chunk)
-      reserve(root, key, n).then(() => cb(null, chunk), cb)
+      reserve(root, key, n, false, () => !dead).then(() => cb(null, chunk), cb)
     },
+    destroy(err, cb) { dead = true; if (err) release(root, key); cb(err) },
   })
 }
 

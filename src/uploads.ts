@@ -5,7 +5,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { open, readFile, writeFile, rename, rm, stat, truncate } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
-import { listProjects, validKnowledgeName } from './core.js'
+import { listProjects, validKnowledgeName, assertInsideKnowledge } from './core.js'
 import { json, fail, parse } from './http.js'
 import { QuotaError, quotaResponse, limits, checkQuota, checkFileSize, capStream, invalidateUsage, reserve, release, meterStream } from './quota.js'
 
@@ -159,6 +159,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
     const destDir = join(root, parse(request).get('slug')!, 'knowledge')
     const dest = join(destDir, ...parts)
     await mkdir(dirname(dest), { recursive: true })
+    try { await assertInsideKnowledge(root, parse(request).get('slug')!, dirname(dest)) } catch { return json({ ok: false, code: 'badName', error: 'invalid file name' }, 400) }
     if (parse(request).get('chunk') !== null) {
       try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name, root) } catch (error) { return error instanceof QuotaError ? quotaResponse(error) : fail(request, error, 'uploadFailed', 500) } finally { invalidateUsage(root) }
     }

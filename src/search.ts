@@ -13,7 +13,7 @@ const OVERLAP = 200
 
 type Chunk = { n: number; text: string; tf: [string, number][]; len: number }
 type Entry = { path: string; size: number; mtimeMs: number; chunks: Chunk[]; error?: string }
-type Index = { v: 2; files: Entry[] }
+type Index = { v: 3; files: Entry[] }
 export type Hit = { file: string; chunk: number; score: number; text: string }
 export type SearchResult = {
   hits: Hit[]
@@ -21,11 +21,15 @@ export type SearchResult = {
   reindexed: number
 }
 
-const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2,}/gu
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu
 /** Words, plus overlapping character bigrams of every CJK run (no word segmentation: 日本 matches 日本語). */
 export const tokens = (s: string) => {
   const out = s.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []
-  for (const run of s.match(CJK_RUN) ?? []) for (let i = 0; i + 2 <= run.length; i++) { const g = run.slice(i, i + 2); if (g !== run) out.push(g) }
+  for (const run of s.match(CJK_RUN) ?? []) {
+    const cs = [...run] // code points, so astral Han characters are not split
+    if (cs.length === 1) out.push(cs[0]) // single-character queries/words (猫)
+    else for (let i = 0; i + 2 <= cs.length; i++) out.push(cs[i] + cs[i + 1])
+  }
   return out
 }
 
@@ -88,7 +92,7 @@ async function refresh(root: string, slug: string, maxIndexBytes: number) {
   let old = new Map<string, Entry>()
   try {
     const j = JSON.parse(await readFile(ipath, 'utf8')) as Index
-    if (j.v === 2) old = new Map(j.files.map(f => [f.path, f]))
+    if (j.v === 3) old = new Map(j.files.map(f => [f.path, f]))
   } catch { /* none / corrupt: rebuild */ }
   let names: string[] = []
   try { names = await walk(kdir) } catch { /* none */ }
@@ -97,7 +101,7 @@ async function refresh(root: string, slug: string, maxIndexBytes: number) {
   let reindexed = 0
   const save = async (): Promise<void> => {
     await mkdir(idir, { recursive: true })
-    const data = JSON.stringify({ v: 2, files } satisfies Index)
+    const data = JSON.stringify({ v: 3, files } satisfies Index)
     if (Buffer.byteLength(data) > maxIndexBytes) return // over the storage quota: results still come from memory
     const tmp = `${ipath}.${process.pid}.tmp`
     await writeFile(tmp, data)

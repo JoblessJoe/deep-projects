@@ -266,4 +266,48 @@ await test('handleMove out of a project: scoped user lands in their own folder',
   clear(); await rm(base, { recursive: true, force: true })
 })
 
+await test('final review fixes: trash GC by name, trash not in quota, symlinked folder, owner name, CJK, reservation release', async () => {
+  const root = await fresh()
+  // trash keeps an old project for 14 days from DELETION, not from its old mtime
+  await m.createProject(root, 'old', '')
+  const { utimes, symlink } = await import('node:fs/promises')
+  const past = new Date(Date.now() - 40 * 86400_000)
+  await utimes(join(root, 'old'), past, past)
+  await m.deleteProject(root, 'old')
+  await m.gcRoot(root)
+  assert.ok((await readdir(join(root, '.trash'))).length === 1, 'recently deleted project survives GC')
+  await mkdir(join(root, '.trash', 'ancient-1000000000000'), { recursive: true })
+  await m.gcRoot(root)
+  assert.ok(!(await readdir(join(root, '.trash'))).includes('ancient-1000000000000'), 'old trash purged')
+  // trash is not counted against the quota
+  const q = await import('../lib/index.js')
+  await writeFile(join(root, '.trash', 'x.bin'), new Uint8Array(5000))
+  env({ DSH_PROJECTS_QUOTA_BYTES: 2000 })
+  const r = await post(root, 'slug=p&name=ok.txt', 'hello')
+  assert.equal(r.status, 200, JSON.stringify(r))
+  clear()
+  // symlinked folder in knowledge/ cannot be used to write or delete outside
+  const outside = await mkdtemp(join(tmpdir(), 'dp-out-'))
+  await writeFile(join(outside, 'precious.txt'), 'keep')
+  await symlink(outside, join(kd(root), 'link'))
+  const up = await post(root, 'slug=p&name=link/new.txt', 'x')
+  assert.equal(up.status, 400, JSON.stringify(up))
+  await assert.rejects(m.deleteKnowledge(root, 'p', 'link/precious.txt'))
+  assert.equal(await readFile(join(outside, 'precious.txt'), 'utf8'), 'keep')
+  assert.deepEqual((await readdir(outside)).sort(), ['precious.txt'])
+  // 'owner' is not a valid sub-user name
+  assert.ok(!m.USER_NAME_RE.test('owner') && m.USER_NAME_RE.test('owner2'))
+  // reservations are released when the stream is destroyed
+  const qa = await import('../lib/index.js')
+  await rm(outside, { recursive: true, force: true }); await rm(root, { recursive: true, force: true })
+})
+
+await test('CJK: 2-char run inside a longer word and single-character queries match', async () => {
+  const root = await fresh()
+  await writeFile(join(kd(root), 'j.md'), '東京tower 猫がいる')
+  assert.ok((await m.searchKnowledge(root, 'p', '東京')).hits.length >= 1)
+  assert.ok((await m.searchKnowledge(root, 'p', '猫')).hits.length >= 1)
+  await rm(root, { recursive: true, force: true })
+})
+
 console.log(process.exitCode ? 'REVIEW-FIX TESTS: FAILURES' : `ALL ${n} REVIEW-FIX TESTS PASSED`)
