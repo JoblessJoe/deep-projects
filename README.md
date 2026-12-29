@@ -149,3 +149,18 @@ set it); that user's projects then live in `/srv/users/<name>/projects`, and age
 The owner keeps the shared `DSH_PROJECTS_ROOT`. A chat of a sub-user that does not live inside their user root has
 no projects access at all (its agent tools refuse instead of touching the shared root). Without the variable
 nothing changes.
+
+## Quotas and upload caps (optional)
+
+Limits apply per projects root (per user when scoping is on). `0` = unlimited. Defaults change nothing.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DSH_PROJECTS_QUOTA_BYTES` | `0` | max total bytes under a root (knowledge, notes, partial uploads) |
+| `DSH_PROJECTS_MAX_PROJECTS` | `0` | max projects per root |
+| `DSH_PROJECTS_MAX_FILE_BYTES` | `0` | max single uploaded file |
+| `DSH_PROJECTS_MAX_PIECE_BYTES` | `16777216` | max upload piece / single request body (client pieces are 8 MB) |
+
+Suggested for scoped installs: 20 GB / 50 / 5 GB. Rejections answer HTTP 413
+`{ok:false, code:'quotaExceeded', error, limit, used}`; agent tools raise the same message.
+`/list` returns `usage: {bytes, projects, limits}` (`bytes` is measured only when a byte quota is set).

@@ -14,6 +14,7 @@ import {
 } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { checkQuota, checkFileSize, checkProjectCount, invalidateUsage } from './quota.js'
 
 export type ProjectRecord = {
   slug: string
@@ -355,8 +356,11 @@ export type CreateResult = { slug: string; name: string; description: string; cr
 export async function createProject(
   root: string, name: string, description: string,
 ): Promise<CreateResult> {
+  if (description.length > 500) throw new Error('description too long (max 500)')
   return withRootLock(root, async () => {
     const state = await loadFullState(root)
+    checkProjectCount(state.records.length)
+    await checkQuota(root, description.length)
     const slugs = new Set(state.records.map(r => r.slug))
     let slug = slugify(name)
     if (slugs.has(slug)) {
@@ -391,6 +395,7 @@ export async function deleteProject(root: string, slug: string): Promise<void> {
     state.assignments = state.assignments.filter(a => a.slug !== slug)
     await saveState(root, state)
     await rm(join(root, slug), { recursive: true, force: true })
+    invalidateUsage(root)
   })
 }
 
@@ -459,9 +464,13 @@ export async function importKnowledge(
   const name = basename(src)
   const dest = join(destDir, name)
   // symlinks are refused: they would point outside the project and be followed by search/read
-  if ((await lstat(src)).isSymbolicLink()) throw new Error('symlinks are not allowed')
+  const srcStat = await lstat(src)
+  if (srcStat.isSymbolicLink()) throw new Error('symlinks are not allowed')
+  if (srcStat.isFile()) checkFileSize(srcStat.size)
+  await checkQuota(root, srcStat.isDirectory() ? await treeSize(src) : srcStat.size)
   // overwrite silently — re-uploading the same file is an update
   await cp(src, dest, { recursive: true, filter: async (s) => !(await lstat(s)).isSymbolicLink() })
+  invalidateUsage(root)
   return name
 }
 
@@ -476,6 +485,7 @@ export async function deleteKnowledge(
     throw new Error('invalid file name')
   }
   await rm(join(root, slug, KNOWLEDGE_DIR, name), { recursive: true, force: true })
+  invalidateUsage(root)
 }
 
 // ---------------------------------------------------------------------------

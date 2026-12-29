@@ -1,4 +1,5 @@
 // Route table (exact path + methods) and the per-request wrapper.
+import { QuotaError, quotaResponse, usageInfo } from './quota.js'
 import { join } from 'node:path'
 import {
   listProjects, getProject, createProject, deleteProject,
@@ -42,7 +43,7 @@ export function routeTable(deps: Deps): Route[] {
           }))
         })
         gcRootLazy(root, (e) => console.error('[deep-projects] gc failed', e))
-        return json({ ok: true, projects })
+        return json({ ok: true, projects, usage: await usageInfo(root, projects.length) })
       },
     },
     {
@@ -54,11 +55,14 @@ export function routeTable(deps: Deps): Route[] {
         if (!name || name.length > 60) {
           return json({ ok: false, code: 'badName', error: 'name required (1-60 chars)' }, 400)
         }
+        if ((body.description ?? '').trim().length > 500) {
+          return json({ ok: false, code: 'badName', error: 'description too long (max 500)' }, 400)
+        }
         try {
           const project = await createProject(root, name, (body.description ?? '').trim())
           return json({ ok: true, project: { ...project, path: join(root, project.slug) } })
         } catch (error) {
-          return fail(request, error, 'internalError', 500)
+          return error instanceof QuotaError ? quotaResponse(error) : fail(request, error, 'internalError', 500)
         }
       },
     },

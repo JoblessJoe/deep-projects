@@ -155,6 +155,48 @@ for (const f of await readdir(kdir)) { const st = await lstat(join(kdir, f)); if
 check('7 add_knowledge does not copy symlink target into knowledge', regular.length === 0, JSON.stringify(regular))
 check('7 secret unchanged', (await readFile(secret, 'utf8')) === 'TOP-SECRET-NEEDLE-4711')
 
+// 7b. quotas and upload caps (segment 2) ---------------------------------------------
+{
+  const env = (o) => { for (const [k, v] of Object.entries(o)) v === undefined ? delete process.env[k] : (process.env[k] = String(v)) }
+  const U = '/api/deep-projects/knowledge-upload?slug=p'
+  const parts = async (r) => (await readdir(join(r, 'p', 'knowledge'))).filter((f) => f.startsWith('.part'))
+  const before = (await parts(aliceRoot)).length
+  const nProj = (await slugs(alice)).length
+  env({ DSH_PROJECTS_MAX_PROJECTS: nProj + 1, DSH_PROJECTS_MAX_FILE_BYTES: 500, DSH_PROJECTS_MAX_PIECE_BYTES: 100 })
+  const isQ = (n, r, status = 413) => check(n, r.status === status && r.data?.ok === false && (status !== 413 || r.data?.code === 'quotaExceeded'), JSON.stringify(r))
+  // project count: alice hits it, bob does not
+  check('7b alice creates up to the limit', (await alice.post('/api/deep-projects/create', { name: 'q' })).status === 200)
+  const over = await alice.post('/api/deep-projects/create', { name: 'r' })
+  isQ('7b alice over project limit -> quotaExceeded', over)
+  check('7b limit + used in response', over.data?.limit === nProj + 1 && over.data?.used === nProj + 1, JSON.stringify(over.data))
+  check('7b bob unaffected by alice limit', (await bob.post('/api/deep-projects/create', { name: 'b1' })).status === 200)
+  await throwsAsync('7b tool projects_create refuses over limit', () => alice.tools().projects_create({ name: 'r' }))
+  eq('7b description > 500 -> 400', (await alice.post('/api/deep-projects/create', { name: 'd', description: 'x'.repeat(501) })).status, 400)
+  // declared sizes: 1 TB, over file cap, over piece cap
+  isQ('7b 1 TB total rejected', await alice.post(`${U}&name=huge.bin&chunk=100&total=1000000000000&v=1&idx=0`, new Uint8Array(100)))
+  check('7b ... without creating files', (await parts(aliceRoot)).length === before && !(await exists(join(aliceRoot, 'p', 'knowledge', 'huge.bin'))))
+  isQ('7b total over file cap', await alice.post(`${U}&name=f.bin&chunk=100&total=600&v=1&status=1`))
+  isQ('7b chunk over piece cap -> 400', await alice.post(`${U}&name=f.bin&chunk=200&total=300&v=1&idx=0`, new Uint8Array(200)), 400)
+  // body bigger than it declared: aborted, nothing left behind
+  isQ('7b whole-file body over cap aborted', await alice.post(`${U}&name=w.bin`, new Uint8Array(150)))
+  check('7b ... and no temp file', !(await exists(join(aliceRoot, 'p', 'knowledge', 'w.bin'))) && (await readdir(join(aliceRoot, 'p', 'knowledge'))).every((f) => !f.startsWith('.upload-')))
+  isQ('7b piece body longer than its slot aborted', await alice.post(`${U}&name=s.bin&chunk=50&total=100&v=1&idx=0`, new Uint8Array(80)))
+  // importKnowledge: single file over cap
+  const bigSrc = join(aliceRoot, 'p', 'knowledge', 'src600.bin'); await writeFile(bigSrc, new Uint8Array(600))
+  await throwsAsync('7b add_knowledge file over cap', () => alice.tools().projects_add_knowledge({ slug: 'p', source: bigSrc }))
+  // byte quota: alice full, bob fine
+  env({ DSH_PROJECTS_MAX_PROJECTS: undefined, DSH_PROJECTS_MAX_FILE_BYTES: undefined, DSH_PROJECTS_MAX_PIECE_BYTES: undefined, DSH_PROJECTS_QUOTA_BYTES: 1000 })
+  await writeFile(join(aliceRoot, 'p', 'knowledge', 'filler.bin'), new Uint8Array(2000)) // alice already over (cache fills on first check)
+  isQ('7b alice over byte quota', await alice.post(`${U}&name=n.bin&chunk=50&total=100&v=1&idx=0`, new Uint8Array(50)))
+  await bob.post('/api/deep-projects/create', { name: 'bq' })
+  check('7b bob under quota uploads', (await bob.post('/api/deep-projects/knowledge-upload?slug=b1&name=ok.txt', new Uint8Array(100))).status === 200)
+  const lst = (await alice.get('/api/deep-projects/list')).data
+  check('7b /list has usage', lst?.usage?.bytes > 1000 && lst.usage.limits.bytes === 1000 && lst.usage.projects === lst.projects.length, JSON.stringify(lst?.usage))
+  env({ DSH_PROJECTS_QUOTA_BYTES: undefined })
+  check('7b limits off: upload ok again', (await alice.post(`${U}&name=n2.bin`, new Uint8Array(100))).status === 200)
+  check('7b limits off: /list usage bytes null', (await alice.get('/api/deep-projects/list')).data?.usage?.bytes === null)
+}
+
 // 8. unscoped mode ------------------------------------------------------------------
 delete process.env.DSH_PROJECTS_USER_ROOT
 const un = as('alice') // header present but env unset: ignored

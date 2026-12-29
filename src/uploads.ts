@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 import { listProjects } from './core.js'
 import { json, fail, parse } from './http.js'
+import { QuotaError, quotaResponse, limits, checkQuota, checkFileSize, capStream, invalidateUsage } from './quota.js'
 
 // --- piece upload (parallel, out of order, resumable) -----------------------
 // A big file arrives as fixed-size pieces (?idx=) written at idx*chunk into a
@@ -27,6 +28,7 @@ export function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 // `root` scopes the dock: per-user scoping must never show one user's uploads to another.
 export const activeParts = new Map<string, { slug: string; name: string; got: number; n: number; total: number; chunk: number; at: number; root: string }>()
 
+const part0 = (dest: string) => join(dirname(dest), `.parts-${basename(dest)}`)
 type PartMap = { total: number; chunk: number; v: string; got: number[] }
 
 export async function pieceUpload(request: Request, dest: string, q: URLSearchParams, slug: string, name: string, root: string): Promise<Response> {
@@ -37,8 +39,13 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
   if (!Number.isInteger(total) || total < 1 || !Number.isInteger(chunk) || chunk < 1 || chunk > 256 * 1024 * 1024) {
     return bad('bad total/chunk')
   }
+  const pieceMax = limits().pieceBytes
+  if (pieceMax && chunk > pieceMax) return bad(`chunk too large (max ${pieceMax})`)
+  // reject before any file is created; bytes of an earlier attempt are already counted in usage
+  checkFileSize(total)
+  await checkQuota(root, total - (await stat(part0(dest)).then(s => s.size, () => 0)))
   const n = Math.ceil(total / chunk)
-  const part = join(dirname(dest), `.parts-${basename(dest)}`)
+  const part = part0(dest)
   const mapFile = part + '.json'
   // valid map or a fresh one (stale data from a different file is dropped); call inside the lock
   const ensure = async (): Promise<PartMap> => {
@@ -62,7 +69,8 @@ export async function pieceUpload(request: Request, dest: string, q: URLSearchPa
     const expected = Math.min(chunk, total - idx * chunk)
     await withLock(part, async () => { await ensure(); await (await open(part, 'a')).close() })
     const ws = createWriteStream(part, { flags: 'r+', start: idx * chunk })
-    await pipeline(Readable.fromWeb(request.body as any), ws)
+    await pipeline(Readable.fromWeb(request.body as any), capStream(expected, 'piece'), ws)
+    invalidateUsage(root)
     // 408 = the client retries the piece
     if (ws.bytesWritten !== expected) {
       return json({ ok: false, code: 'shortPiece', error: `piece ${idx}: ${ws.bytesWritten} of ${expected} bytes` }, 408)
@@ -122,7 +130,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
     const dest = join(destDir, ...parts)
     await mkdir(dirname(dest), { recursive: true })
     if (parse(request).get('chunk') !== null) {
-      try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name, root) } catch (error) { return fail(request, error, 'uploadFailed', 500) }
+      try { return await pieceUpload(request, dest, parse(request), parse(request).get('slug')!, name, root) } catch (error) { return error instanceof QuotaError ? quotaResponse(error) : fail(request, error, 'uploadFailed', 500) } finally { invalidateUsage(root) }
     }
     if (!request.body) return json({ ok: false, code: 'badBody', error: 'empty body' }, 400)
     // Chunked mode (?offset=&total=): the client sends big files in pieces
@@ -137,6 +145,12 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
       ? join(dirname(dest), `.part-${parts[parts.length - 1]}`)
       : join(dirname(dest), `.upload-${process.pid}-${Date.now()}`)
     try {
+      const lim = limits()
+      const declared = Number(request.headers.get('content-length') ?? 0)
+      if (lim.pieceBytes && declared > lim.pieceBytes) return json({ ok: false, code: 'badBody', error: `body too large (max ${lim.pieceBytes})` }, 400)
+      if (chunked) checkFileSize(total)
+      checkFileSize(chunked ? offset + declared : declared)
+      await checkQuota(root, declared)
       if (chunked) {
         if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(total) || total < 0) {
           return json({ ok: false, code: 'badBody', error: 'bad offset/total' }, 400)
@@ -144,7 +158,7 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
         const have = offset === 0 ? 0 : await stat(tmp).then(st => st.size, () => -1)
         if (have !== offset) return json({ ok: false, code: 'offsetMismatch', size: Math.max(have, 0), error: 'offset mismatch' }, 409)
       }
-      await pipeline(Readable.fromWeb(request.body as any), createWriteStream(tmp, { flags: chunked && offset > 0 ? 'a' : 'w' }))
+      await pipeline(Readable.fromWeb(request.body as any), capStream(lim.pieceBytes, 'body'), createWriteStream(tmp, { flags: chunked && offset > 0 ? 'a' : 'w' }))
       if (chunked) {
         const size = (await stat(tmp)).size
         if (size < total) return json({ ok: true, name, done: false, size })
@@ -160,7 +174,9 @@ export async function knowledgeUpload(request: Request, root: string): Promise<R
     } catch (error) {
       // chunked: keep the .part so the client can resume; whole-file: drop it
       if (!chunked) await rm(tmp, { force: true })
+      if (error instanceof QuotaError) return quotaResponse(error)
       return fail(request, error, 'uploadFailed', 500)
     }
+    invalidateUsage(root)
     return json({ ok: true, name, done: true })
 }
