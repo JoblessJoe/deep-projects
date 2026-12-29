@@ -163,3 +163,12 @@ takes the client's live session-id list and drops records for the rest; the
 client subscribes to the sessions list and prunes (throttled to once a
 minute, only when it holds records, skipped while a request is in flight).
 Tested in `test-core.mjs` + smoke §11b.
+
+### MU4. State hygiene (races, orphans, leaks) — ✅ FIXED (2026-12-29)
+Reads (`listProjects`/`getProject`) no longer persist state (a stale reconcile
+could overwrite a concurrent create/rename); only `withRootLock` mutators save.
+Adopted folders get `createdAt` from the folder's birthtime/mtime (stable).
+`gcRoot` (lazy, ≤1/h/root, from `/list`) removes `.parts-*` older than 7 days
+and stale `.index` PDF caches. `rootLocks` entries are deleted when settled.
+`pruneChatProjects` ignores an empty list and keeps assignments <24 h old.
+`setGoal`/`appendNote`/`setNotes` strip the goal marker strings. Tests in `test-core.mjs`.

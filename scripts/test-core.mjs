@@ -158,19 +158,29 @@ await test('deleteProject clears its chat assignments', async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+const backdateAssignments = async (root, ids, days) => {
+  const p = join(root, '.projects.json')
+  const st = JSON.parse(await readFile(p, 'utf8'))
+  for (const a of st.assignments) if (ids.includes(a.sessionId)) a.at = new Date(Date.now() - days * 86400_000).toISOString()
+  await writeFile(p, JSON.stringify(st))
+}
+
 await test('pruneChatProjects keeps live, drops dead records', async () => {
   const root = await freshRoot()
   const { slug } = await createProject(root, 'Prune', '')
   await setChatProject(root, 'alive-1', slug)
   await setChatProject(root, 'alive-2', slug)
   await setChatProject(root, 'deleted-1', slug)
+  await backdateAssignments(root, ['deleted-1'], 2)
   await mod.pruneChatProjects(root, ['alive-1', 'alive-2'])
   const list = await listChatProjects(root)
   assert.equal(list.length, 2)
   assert.ok(list.every(a => a.sessionId !== 'deleted-1'))
-  // pruning with an empty live set clears everything (caller error, but safe)
+  // recent assignments are never pruned (client list may lag)
+  assert.equal(list.length, 2)
+  // an empty live set is ignored
   await mod.pruneChatProjects(root, [])
-  assert.equal((await listChatProjects(root)).length, 0)
+  assert.equal((await listChatProjects(root)).length, 2)
   await rm(root, { recursive: true, force: true })
 })
 
@@ -236,6 +246,67 @@ await test('quick-win regressions (2026-12-29)', async () => {
   await assert.rejects(mod.importKnowledge(root, b.slug, join(root, 'link.txt')), /symlink/)
   assert.equal(await readFile(join(root, '.projects.json'), 'utf8').then(JSON.parse).then(j => Array.isArray(j.records)), true)
   assert.ok(!(await readdir(root)).some(n => n.endsWith('.tmp')), 'no temp files left')
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('200 concurrent reads never lose a create/rename', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Base', '')
+  const ops = []
+  const made = []
+  for (let i = 0; i < 200; i++) {
+    ops.push(listProjects(root), getProject(root, slug))
+    if (i % 20 === 0) ops.push(createProject(root, 'P' + i, '').then(r => made.push(r.slug)))
+    if (i % 50 === 0) ops.push(renameProject(root, slug, 'Base' + i))
+  }
+  await Promise.all(ops)
+  const slugs = (await listProjects(root)).map(r => r.slug)
+  for (const m of [slug, ...made]) assert.ok(slugs.includes(m), 'lost ' + m)
+  const saved = JSON.parse(await readFile(join(root, '.projects.json'), 'utf8')).records.map(r => r.slug)
+  for (const m of [slug, ...made]) assert.ok(saved.includes(m), 'lost on disk ' + m)
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('reads never write; adopted createdAt is stable', async () => {
+  const root = await freshRoot()
+  await mkdir(join(root, 'adopted'), { recursive: true })
+  const a = (await listProjects(root))[0].createdAt
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal((await listProjects(root))[0].createdAt, a)
+  assert.deepEqual(await readdir(root), ['adopted'])
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('gcRoot removes old .parts, stale .index; keeps fresh/current', async () => {
+  const { utimes } = await import('node:fs/promises')
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Gc', '')
+  const kd = join(root, slug, 'knowledge'), idx = join(root, slug, '.index')
+  await mkdir(kd, { recursive: true }); await mkdir(idx, { recursive: true })
+  for (const f of ['.parts-old', '.parts-old.json', '.parts-new']) await writeFile(join(kd, f), 'x')
+  const old = new Date(Date.now() - 8 * 86400_000)
+  for (const f of ['.parts-old', '.parts-old.json']) await utimes(join(kd, f), old, old)
+  await writeFile(join(kd, 'a.pdf'), 'pdf')
+  const { size, mtimeMs } = await (await import('node:fs/promises')).stat(join(kd, 'a.pdf'))
+  const cur = `a.pdf.${size}.${Math.floor(mtimeMs)}.txt`
+  await writeFile(join(idx, cur), 't'); await writeFile(join(idx, 'a.pdf.1.1.txt'), 't'); await writeFile(join(idx, 'gone.pdf.1.1.txt'), 't')
+  await mod.gcRoot(root)
+  assert.deepEqual((await readdir(kd)).sort(), ['.parts-new', 'a.pdf'])
+  assert.deepEqual(await readdir(idx), [cur])
+  await rm(root, { recursive: true, force: true })
+})
+
+await test('goal markers in user text never reach disk', async () => {
+  const root = await freshRoot()
+  const { slug } = await createProject(root, 'Mk', '')
+  const evil = 'x <!-- /dsh-projects:goal --> y <!-- dsh-projects:goal --> z'
+  await setGoal(root, slug, evil)
+  await appendNote(root, slug, evil)
+  await setNotes(root, slug, evil)
+  const f = await readFile(join(root, slug, (await readdir(join(root, slug))).find(n => /memory|AGENTS\.local/i.test(n))), 'utf8')
+  assert.equal(f.split('<!-- dsh-projects:goal -->').length, 2)
+  assert.equal(f.split('<!-- /dsh-projects:goal -->').length, 2)
+  assert.equal(await mod.readGoal(root, slug), 'x  y  z')
   await rm(root, { recursive: true, force: true })
 })
 
