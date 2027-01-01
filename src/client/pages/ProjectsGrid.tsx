@@ -1,12 +1,11 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { ReactNode } from 'react'
-import { IconChevronsUpDownOutlineRegular as SortIcon, IconSearchOutlineRegular as SearchIcon, IconPinFillRegular as PinFillIcon, IconGoalOutlineRegular as ProjectIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getJson } from '../api/hostApi.js'
 import { ErrorBox } from '../components/ErrorBox.js'
-import { MoreButton } from '../components/MoreButton.js'
 import { CreateForm } from '../dialogs/CreateForm.js'
-import { shortDate } from '../format/shortDate.js'
-import { openProjectMenu } from '../menus/contextMenus.js'
+import { ProjectTile } from './ProjectTile.js'
+import { ProjectsToolbar } from './ProjectsToolbar.js'
+import { SharedProjectTile } from './SharedProjectTile.js'
 import { lastActive } from '../sessions/sessionRows.js'
 import { pendingRequests } from '../state/pendingRequests.js'
 import { notifyProjectsChanged, useOnProjectsChanged } from '../state/projectsChanged.js'
@@ -46,28 +45,10 @@ export function ProjectsGrid({ t, allSessions }: { t: Translate; allSessions: Se
   return (
     <div className="dshpx-page-inner">
       <h1 className="dshpx-page-title">{t('tree.title')}</h1>
-      <div className="dshpx-toolbar">
-        <div className="dshpx-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={!archived} className="dshpx-tab" onClick={() => setArchived(false)}>{t('grid.yours')}</button>
-          <button type="button" role="tab" aria-selected={archived} className="dshpx-tab" onClick={() => setArchived(true)}>{t('tree.archived')}</button>
-        </div>
-        <div className="dshpx-toolbar-end">
-          {filter !== null && (
-            <label className="dshpx-search">
-              <SearchIcon size={13} />
-              <input autoFocus value={filter} placeholder={t('tree.search')} onChange={(e) => setFilter(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Escape') setFilter(null) }} />
-            </label>
-          )}
-          <button type="button" className="dshpx-icon-btn" title={t('tree.search')} aria-pressed={filter !== null} onClick={() => setFilter(filter === null ? '' : null)}>
-            <SearchIcon size={16} />
-          </button>
-          <button type="button" className="dshpx-icon-btn" title={byName ? t('grid.sort.name') : t('grid.sort.recent')} onClick={() => setByName(v => !v)}>
-            <SortIcon size={16} />
-          </button>
-          <button type="button" className="dshpx-btn dshpx-btn-primary dshpx-btn-sm" onClick={() => setCreating(true)}>{t('create.title')}</button>
-        </div>
-      </div>
+      <ProjectsToolbar
+        t={t} archived={archived} onArchivedChange={setArchived} filter={filter} onFilterChange={setFilter}
+        byName={byName} onToggleSort={() => setByName(v => !v)} onCreate={() => setCreating(true)}
+      />
 
       {creating && (
         <CreateForm t={t} onDone={(p) => { setCreating(false); notifyProjectsChanged(); selectProject(p.slug) }} onCancel={() => setCreating(false)} />
@@ -79,35 +60,14 @@ export function ProjectsGrid({ t, allSessions }: { t: Translate; allSessions: Se
       )}
 
       <div className="dshpx-tiles">
-        {visible.map(({ p, at }) => (
-          <div key={p.slug} className="dshpx-tile" role="button" tabIndex={0}
-            onClick={() => selectProject(p.slug)} onKeyDown={(e) => { if (e.key === 'Enter') selectProject(p.slug) }}>
-            <span className="dshpx-tile-icon"><ProjectIcon size={18} /></span>
-            <span className="dshpx-tile-text">
-              <span className="dshpx-tile-name">{p.name}</span>
-              <span className="dshpx-tile-date">{shortDate(at)}</span>
-            </span>
-            {p.starred && <PinFillIcon size={16} className="dshpx-tile-pin" />}
-            <span className="dshpx-tile-more"><MoreButton label={t('menu.more')} onClick={(e) => openProjectMenu(e, p)} /></span>
-          </div>
-        ))}
+        {visible.map(({ p, at }) => <ProjectTile key={p.slug} t={t} project={p} lastActiveAt={at} />)}
       </div>
 
       {sharingEnabled && !archived && shared.length > 0 && (
         <>
           <h2 className="dshpx-recent-h">{t('shared.title')}</h2>
           <div className="dshpx-tiles">
-            {shared.filter(p => !f || p.name.toLowerCase().includes(f)).map(p => (
-              <div key={p.ref} className="dshpx-tile" role="button" tabIndex={0}
-                onClick={() => selectProject(p.ref)} onKeyDown={(e) => { if (e.key === 'Enter') selectProject(p.ref) }}>
-                <span className="dshpx-tile-icon"><ProjectIcon size={18} /></span>
-                <span className="dshpx-tile-text">
-                  <span className="dshpx-tile-name">{p.name}</span>
-                  <span className="dshpx-tile-date">{t('shared.by').replace('{owner}', p.owner)}</span>
-                </span>
-                <span className="dshpx-badge">{t('shared.badge')}</span>
-              </div>
-            ))}
+            {shared.filter(p => !f || p.name.toLowerCase().includes(f)).map(p => <SharedProjectTile key={p.ref} t={t} project={p} />)}
           </div>
         </>
       )}
