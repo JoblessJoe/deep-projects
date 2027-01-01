@@ -1,13 +1,14 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { ReactNode } from 'react'
-import { IconEditOutlineRegular as EditIcon, IconUnarchiveOutlineRegular as UnarchiveIcon, IconPinFillRegular as PinFillIcon, IconPinOutlineRegular as PinOutlineIcon, IconNewChatOutlineRegular as NewChatIcon, IconTrashOutlineRegular as TrashIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getJson, postJson } from '../api/hostApi.js'
 import { ErrorBox } from '../components/ErrorBox.js'
 import { confirmDelete } from '../components/confirmDelete.js'
 import { InstructionsEditor } from './InstructionsEditor.js'
 import { KnowledgeFiles } from './KnowledgeFiles.js'
 import { Memory } from './Memory.js'
-import { startProjectChat } from '../sessions/chatActions.js'
+import { ProjectHeader } from './ProjectHeader.js'
+import { ProjectInlineEditor } from './ProjectInlineEditor.js'
+import type { ProjectEdit } from './ProjectInlineEditor.js'
 import { pendingRequests } from '../state/pendingRequests.js'
 import { notifyProjectsChanged, useOnProjectsChanged } from '../state/projectsChanged.js'
 import { selectProject } from '../state/selection.js'
@@ -37,7 +38,7 @@ export function ProjectContent({ t, slug, compact }: { t: Translate; slug: strin
   }, [slug, t])
 
   useEffect(load, [load])
-  const [editing, setEditing] = useState<{ name: string; description: string; goal: string } | null>(null)
+  const [editing, setEditing] = useState<ProjectEdit | null>(null)
   const [editErr, setEditErr] = useState(false)
   const checkEdit = useCallback(() => {
     if (pendingRequests.edit === slug && detail) { pendingRequests.edit = null; setEditing({ name: detail.name, description: detail.description ?? '', goal: detail.goal ?? '' }) }
@@ -74,62 +75,15 @@ export function ProjectContent({ t, slug, compact }: { t: Translate; slug: strin
       {!error && detail !== null && (
         <>
           {editing ? (
-            <div className="dshpx-head dshpx-edit">
-              <input className="dshpx-input dshpx-edit-name" value={editing.name} maxLength={60} autoFocus aria-label={t('create.name')}
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                onKeyDown={(e) => { if (e.key === 'Enter') void saveEdit(); if (e.key === 'Escape') setEditing(null) }} />
-              <input className="dshpx-input" value={editing.description} placeholder={t('create.description.placeholder')} aria-label={t('create.description')}
-                onChange={(e) => setEditing({ ...editing, description: e.target.value })}
-                onKeyDown={(e) => { if (e.key === 'Enter') void saveEdit(); if (e.key === 'Escape') setEditing(null) }} />
-              <label className="dshpx-label">{t('goal.title')}
-                <textarea className="dshpx-textarea dshpx-goal-input" value={editing.goal} placeholder={t('goal.placeholder')} maxLength={2000}
-                  onChange={(e) => setEditing({ ...editing, goal: e.target.value })}
-                  onKeyDown={(e) => { if (e.key === 'Escape') setEditing(null) }} />
-              </label>
-              <div className="dshpx-btns">
-                {editErr && <span className="dshpx-err">{t('create.invalid')}</span>}
-                <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" onClick={() => { setEditing(null); setEditErr(false) }}>{t('create.cancel')}</button>
-                <button className="dshpx-btn dshpx-btn-primary dshpx-btn-sm" disabled={!editing.name.trim()} onClick={() => void saveEdit()}>{t('instructions.save')}</button>
-              </div>
-            </div>
+            <ProjectInlineEditor
+              t={t} value={editing} error={editErr} onChange={setEditing} onSave={() => void saveEdit()}
+              onEscape={() => setEditing(null)} onCancel={() => { setEditing(null); setEditErr(false) }}
+            />
           ) : (
-          <div className="dshpx-head">
-            <div className="dshpx-head-row">
-              <h1 className="dshpx-h1">{detail.name}</h1>
-              <div className="dshpx-head-actions">
-                {detail.archived && (
-                  <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" type="button"
-                    onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyProjectsChanged() }}>
-                    <UnarchiveIcon size={14} /> {t('menu.unarchive')}
-                  </button>
-                )}
-                <button className="dshpx-icon-btn" type="button" title={t('menu.edit')} onClick={() => setEditing({ name: detail.name, description: detail.description ?? '', goal: detail.goal ?? '' })}>
-                  <EditIcon size={16} />
-                </button>
-                <button className="dshpx-icon-btn" type="button" title={detail.starred ? t('detail.unstar') : t('detail.star')} onClick={() => void togglePin()}>
-                  {detail.starred ? <PinFillIcon size={16} className="dshpx-pin-on" /> : <PinOutlineIcon size={16} />}
-                </button>
-                {!compact && (
-                  <button className="dshpx-icon-btn dshpx-icon-btn-danger" type="button" title={t('detail.delete')} onClick={() => void remove()}>
-                    <TrashIcon size={16} />
-                  </button>
-                )}
-                <button className="dshpx-btn dshpx-btn-primary dshpx-btn-sm" type="button" disabled={!detail.path} onClick={() => { if (detail.path) void startProjectChat(detail.path) }}>
-                  <NewChatIcon size={14} />
-                  {t('detail.newChat')}
-                </button>
-              </div>
-            </div>
-            {detail.description && <p className="dshpx-desc">{detail.description}</p>}
-            {detail.path && <p className="dshpx-path">{detail.path}</p>}
-            {detail.goal ? (
-              <div className="dshpx-goal"><span className="dshpx-goal-label">{t('goal.title')}</span><p>{detail.goal}</p></div>
-            ) : (
-              <button type="button" className="dshpx-goal dshpx-goal-empty" onClick={() => setEditing({ name: detail.name, description: detail.description ?? '', goal: '' })}>
-                <span className="dshpx-goal-label">{t('goal.title')}</span><p>{t('goal.empty')}</p>
-              </button>
-            )}
-          </div>
+            <ProjectHeader
+              t={t} detail={detail} compact={compact} onEdit={setEditing}
+              onTogglePin={() => void togglePin()} onRemove={() => void remove()}
+            />
           )}
 
           <div className="dshpx-grid">
