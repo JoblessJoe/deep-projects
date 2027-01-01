@@ -96,6 +96,6 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "dsh-update-kit": "file:../dsh-update-kit"
+    "dsh-update-kit": "^0.1.0"
   }
 }

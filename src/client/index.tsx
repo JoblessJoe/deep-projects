@@ -19,4 +19,4 @@ import './plugin/localeTypes.js'
 
 export { PANEL_ID } from './plugin/pluginConstants.js'
 export { apply } from './plugin/applyPlugin.js'
-export const inject = ['slots', 'locale', 'layout', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'contextMenus']
+export const inject = ['slots', 'locale', 'layout', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'contextMenus', 'remote', 'remote:pluginManager']

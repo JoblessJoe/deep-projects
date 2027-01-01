@@ -27,7 +27,7 @@ function applyInner(ctx: ClientContext): void {
   // "already has locale" and the plugin dies half-applied.
   ctx.effect(() => ctx.locale.register('projects', { en, zh }), 'deep-projects: locales')
 
-  ctx.effect(() => registerUpdateNotice('deep-projects'), 'deep-projects: update notice')
+  ctx.effect(() => registerUpdateNotice(ctx, 'deep-projects'), 'deep-projects: update notice')
   registerProjectMenu(ctx, t)
   registerHeroPicker(ctx)
   registerMoveChatMenu(ctx, t)

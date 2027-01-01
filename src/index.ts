@@ -18,6 +18,7 @@
 import { projectsRoot } from './scope/index.js'
 import { registerAgentTools } from './plugin/registerAgentTools.js'
 import { registerRoutes } from './plugin/registerRoutes.js'
+import { registerUpdateHost } from 'dsh-update-kit/host'
 
 // Re-export the core so the test suite can drive it directly (and so the
 // route layer stays the only consumer of dsh ctx).
@@ -30,6 +31,7 @@ export { activeParts, pruneParts } from './uploads/index.js'
 export const inject = ['connection', 'agents', 'workingDirectory']
 
 export function apply(ctx: any): void {
+  ctx.effect(() => registerUpdateHost(ctx), 'deep-projects: update restart route')
   const root = projectsRoot()
   console.log(`deep-projects: projects root ${root}`)
   registerRoutes(ctx, root)
