@@ -1,5 +1,5 @@
 // The nine agent-facing tools, bound to a projects root.
-import { ReadOnlyError, resolveShared, sharingOn, userOfRoot } from '../share.js'
+import { ReadOnlyError, resolveShared, sharingOn, userOfRoot } from '../sharing/index.js'
 import { createAddKnowledgeTool } from './addKnowledgeTool.js'
 import { createAddNoteTool } from './addNoteTool.js'
 import { createCreateProjectTool } from './createProjectTool.js'

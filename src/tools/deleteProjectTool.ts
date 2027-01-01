@@ -1,4 +1,4 @@
-import { auditTool } from '../audit.js'
+import { auditTool } from '../audit/index.js'
 import { deleteProject } from '../projects/index.js'
 import { chatsInProject } from '../scope/index.js'
 import { renderAsJson } from './toolOutput.js'

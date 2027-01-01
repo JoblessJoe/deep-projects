@@ -1,4 +1,4 @@
-import { auditTool } from '../audit.js'
+import { auditTool } from '../audit/index.js'
 import {
   DESCRIPTION_MAX, GOAL_MAX, INSTRUCTIONS_MAX, NAME_MAX, instructionsTooLarge, listProjects,
   renameProject, setArchived, setGoal, setInstructions, setStarred,

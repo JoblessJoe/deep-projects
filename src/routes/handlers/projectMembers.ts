@@ -1,6 +1,6 @@
 import { fail, json, parse, readJson } from '../../http/index.js'
 import { getProject } from '../../projects/index.js'
-import { readMembers, setMember, sharingOn } from '../../share.js'
+import { readMembers, setMember, sharingOn } from '../../sharing/index.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
 
 /** Owner-only member list: GET lists, POST {user, role:'read'|null} adds/removes. */

@@ -12,12 +12,12 @@
 // cache (names, stars, timestamps) reconciled against the directory listing
 // on every read.
 //
-// Layout: scope.ts (per-user roots) · http.ts (responses, logging) · uploads.ts
-// · routes.ts (route table + dispatch + move) · tools.ts (agent tools) · core.ts (data).
+// Layout: projects/ (data on disk) · routes/ (HTTP endpoints) · tools/ (agent tools) ·
+// uploads/ · search/ · quota/ · scope/ (per-user roots) · sharing/ · audit/ · http/ · plugin/ (ctx wiring).
 
-import { projectsRoot, rootForCwd, liveCwds } from './scope/index.js'
-import { routeTable, dispatch } from './routes/index.js'
-import { buildTools } from './tools/index.js'
+import { projectsRoot } from './scope/index.js'
+import { registerAgentTools } from './plugin/registerAgentTools.js'
+import { registerRoutes } from './plugin/registerRoutes.js'
 
 // Re-export the core so the test suite can drive it directly (and so the
 // route layer stays the only consumer of dsh ctx).
@@ -32,47 +32,6 @@ export const inject = ['connection', 'agents', 'workingDirectory']
 export function apply(ctx: any): void {
   const root = projectsRoot()
   console.log(`deep-projects: projects root ${root}`)
-
-  // Web routes — the /api channel only exists in web profiles; a tui profile
-  // still gets the agent tools. The /move route (changes a chat's working
-  // directory through dsh's working-directory service, as Agent maintenance so
-  // it never lands mid-turn) is in the table only when that service exists.
-  if (ctx.connection?.fetch?.register) {
-    const deps = { agents: ctx.agents, workingDirectory: ctx.workingDirectory, base: root }
-    for (const route of routeTable(deps)) {
-      ctx.effect(
-        () => ctx.connection.fetch.register({
-          path: route.path,
-          methods: route.methods,
-          requestBody: 'buffered',
-          fetch: (request: Request): Promise<Response> => dispatch(request, route, root),
-        }),
-        `deep-projects.route${route.path}`,
-      )
-    }
-  }
-
-  // Tools are per-agent: register on every agent as it is created.
-  if (ctx.on && ctx.agents) {
-    ctx.on('agent/created', ({ agent }: { agent: any }) => {
-      for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root), () => liveCwds(ctx.agents))) {
-        ctx.effect(
-          () => agent.ctx.tools.register(tool),
-          `deep-projects.tool.${tool.name}`,
-        )
-      }
-    })
-    // Agents that already exist at plugin load (e.g. a restart with a live
-    // session): register for those too, if the roots() list is available.
-    try {
-      for (const agent of ctx.agents.roots?.() ?? []) {
-        for (const tool of buildTools(() => rootForCwd(agent.session?.header?.cwd, root), () => liveCwds(ctx.agents))) {
-          ctx.effect(
-            () => agent.ctx.tools.register(tool),
-            `deep-projects.tool.${tool.name}`,
-          )
-        }
-      }
-    } catch { /* roots() unavailable — agent/created covers the rest */ }
-  }
+  registerRoutes(ctx, root)
+  registerAgentTools(ctx, root)
 }

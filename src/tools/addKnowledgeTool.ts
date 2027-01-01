@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { auditTool } from '../audit.js'
+import { auditTool } from '../audit/index.js'
 import { importKnowledge } from '../projects/index.js'
 import { userRoot } from '../scope/index.js'
 import { renderAsJson } from './toolOutput.js'

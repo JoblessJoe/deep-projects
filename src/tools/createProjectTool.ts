@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { auditTool } from '../audit.js'
+import { auditTool } from '../audit/index.js'
 import { createProject } from '../projects/index.js'
 import { projectRecordSchema, renderAsJson } from './toolOutput.js'
 import type { AgentTool, ToolContext } from './toolTypes.js'

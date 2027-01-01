@@ -1,5 +1,5 @@
 import { listProjects } from '../projects/index.js'
-import { sharedWithMe, sharingOn, userOfRoot } from '../share.js'
+import { sharedWithMe, sharingOn, userOfRoot } from '../sharing/index.js'
 import { projectRecordSchema, renderAsJson } from './toolOutput.js'
 import type { AgentTool, ToolContext } from './toolTypes.js'
 

@@ -1,0 +1,5 @@
+export { ReadOnlyError, NotSharedError } from './sharingErrors.js'
+export { MAX_MEMBERS, sharingOn, userOfRoot } from './sharingConfig.js'
+export { readMembers, setMember } from './members.js'
+export { parseRef, resolveShared, roleFor } from './sharedProjectAccess.js'
+export { sharedWithMe } from './sharedWithMe.js'

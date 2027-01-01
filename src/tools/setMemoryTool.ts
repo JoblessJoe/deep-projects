@@ -1,4 +1,4 @@
-import { auditTool } from '../audit.js'
+import { auditTool } from '../audit/index.js'
 import { setNotes } from '../projects/index.js'
 import { renderAsJson } from './toolOutput.js'
 import type { AgentTool, ToolContext } from './toolTypes.js'

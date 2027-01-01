@@ -1,5 +1,5 @@
 import { json, parse } from '../http/index.js'
-import { NotSharedError, resolveShared, userOfRoot } from '../share.js'
+import { NotSharedError, resolveShared, userOfRoot } from '../sharing/index.js'
 import type { Route } from './routeTypes.js'
 
 /** Shared-project addressing (`slug=owner:slug`): members get GET detail/notes only; any other route or method is 403. */
