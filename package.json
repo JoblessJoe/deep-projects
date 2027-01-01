@@ -95,7 +95,7 @@
     "test": "node scripts/smoke.mjs && node scripts/test-core.mjs && node scripts/test-search.mjs && node scripts/test-scoping.mjs && node scripts/test-multiuser.mjs && node scripts/test-shared.mjs && node scripts/test-audit.mjs && node scripts/test-review-fixes.mjs && node scripts/simulate-client.mjs"
   },
   "devDependencies": {
-    "dsh-update-kit": "^0.1.0",
+    "dsh-update-kit": "^0.1.1",
     "esbuild": "^0.28.2"
   }
 }
