@@ -1,6 +1,6 @@
 // Worker entry: one search job per worker (crash isolation), result via postMessage.
 import { parentPort, workerData } from 'node:worker_threads'
-import { search } from './search.js'
+import { search } from './searchKnowledgeFiles.js'
 
 const { root, slug, query, limit, maxIndexBytes } = workerData
 search(root, slug, query, limit, maxIndexBytes).then(

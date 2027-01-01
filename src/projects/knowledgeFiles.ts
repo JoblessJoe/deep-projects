@@ -1,23 +1,13 @@
 // Knowledge files inside <project>/knowledge/: listing, import, delete, name checks.
 import { cp, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { listFilesRecursively } from '../files/listFilesRecursively.js'
 import { checkFileSize, checkQuota, invalidateUsage } from '../quota.js'
 import { KNOWLEDGE_DIR } from './constants.js'
 import { listProjects } from './projectState.js'
 import { assertSlug } from './slug.js'
 import type { KnowledgeFile } from './types.js'
 
-/** Recursive file list of a folder (relative paths, '/'-separated, dot files skipped). */
-async function listFilesRecursively(dir: string, rel = ''): Promise<string[]> {
-  const out: string[] = []
-  for (const e of await readdir(join(dir, rel), { withFileTypes: true })) {
-    if (e.name.startsWith('.')) continue
-    const r = rel ? `${rel}/${e.name}` : e.name
-    if (e.isDirectory()) out.push(...await listFilesRecursively(dir, r))
-    else if (e.isFile()) out.push(r)
-  }
-  return out
-}
 export async function treeSize(dir: string): Promise<number> {
   let n = 0
   for (const f of await listFilesRecursively(dir)) n += (await stat(join(dir, f))).size

@@ -34,7 +34,7 @@ await build({
 
 // --- search worker: separate ESM entry, loaded via new URL('./search-worker.js', import.meta.url)
 await build({
-  entryPoints: [join(root, 'src/search-worker.ts')],
+  entryPoints: [join(root, 'src/search/searchWorker.ts')],
   outfile: join(lib, 'search-worker.js'),
   bundle: true,
   format: 'esm',
