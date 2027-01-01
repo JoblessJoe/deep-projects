@@ -1,4 +1,5 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import { registerUpdateNotice } from 'dsh-update-kit'
 import { en, zh } from '../locales.js'
 import { keepViewAcrossReloads } from './keepViewAcrossReloads.js'
 import { registerHeroPicker } from './registerHeroPicker.js'
@@ -26,6 +27,7 @@ function applyInner(ctx: ClientContext): void {
   // "already has locale" and the plugin dies half-applied.
   ctx.effect(() => ctx.locale.register('projects', { en, zh }), 'deep-projects: locales')
 
+  ctx.effect(() => registerUpdateNotice('deep-projects'), 'deep-projects: update notice')
   registerProjectMenu(ctx, t)
   registerHeroPicker(ctx)
   registerMoveChatMenu(ctx, t)
