@@ -1,13 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, useCallback } from 'react'
+import { useSyncExternalStore, useEffect, useState, useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
-import { IconNewChatOutlineRegular as NewChatIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getJson } from '../api/hostApi.js'
-import { LeadSlot } from '../components/LeadSlot.js'
-import { MoreButton } from '../components/MoreButton.js'
-import { openChatMenu, openProjectMenu, showProject } from '../menus/contextMenus.js'
-import { ChatStatusDot } from '../sessions/ChatStatusDot.js'
-import { openChat, startProjectChat } from '../sessions/chatActions.js'
-import { EMPTY_SESSIONS, sessionTitle, sessionsFor } from '../sessions/sessionRows.js'
+import { EMPTY_SESSIONS, sessionsFor } from '../sessions/sessionRows.js'
+import { SidebarProjectRow } from './SidebarProjectRow.js'
 import { appCtx } from '../state/appContext.js'
 import { useAssignments } from '../state/chatAssignments.js'
 import { useOnProjectsChanged } from '../state/projectsChanged.js'
@@ -69,55 +64,15 @@ export function ProjectsSidebarGroup(): ReactNode {
       return next
     })
   }
-  const openProject = showProject
 
   return (
     <nav className="dshpx-side" aria-label={t('nav')}>
-      {rows.map((p) => {
-        const isOpen = expanded.has(p.slug)
-        const chats = sessionsFor(p, allSessions)
-        return (
-          <div key={p.slug}>
-            <div
-              className={`dshpx-side-row${isOpen ? ' dshpx-side-row-open' : ''}`}
-              role="button"
-              tabIndex={0}
-              aria-expanded={isOpen}
-              title={p.name}
-              onClick={() => openProject(p.slug)}
-              onKeyDown={(e) => { if (e.key === 'Enter') openProject(p.slug) }}
-            >
-              <LeadSlot open={isOpen} onToggle={() => toggle(p.slug)} label={isOpen ? t('tree.collapse') : t('tree.expand')} />
-              <span className="dshpx-side-row-name">{p.name}</span>
-              <span className="dshpx-side-actions">
-                <MoreButton label={t('menu.more')} onClick={(e) => openProjectMenu(e, p)} />
-                <button
-                  className="dshpx-icon-btn"
-                  title={t('row.newChat')}
-                  disabled={!p.path}
-                  onClick={(e) => { e.stopPropagation(); if (p.path) void startProjectChat(p.path) }}
-                >
-                  <NewChatIcon size={16} />
-                </button>
-              </span>
-            </div>
-            {isOpen && (
-              <div className="dshpx-side-children">
-                {chats.length === 0 && (
-                  <span className="dshpx-empty">{t('sessions.empty')}</span>
-                )}
-                {chats.map((r) => (
-                  <div key={r.id} className="dshpx-side-child" role="button" tabIndex={0} onClick={() => openChat(r.id)} onKeyDown={(e) => { if (e.key === 'Enter') openChat(r.id) }} title={sessionTitle(r, t)}>
-                    <ChatStatusDot sessionId={r.id} />
-                    <span className="dshpx-side-child-title">{sessionTitle(r, t)}</span>
-                    <span className="dshpx-side-actions"><MoreButton label={t('menu.more')} onClick={(e) => openChatMenu(e, r.id, sessionTitle(r, t))} /></span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )
-      })}
+      {rows.map((p) => (
+        <SidebarProjectRow
+          key={p.slug} t={t} project={p} open={expanded.has(p.slug)}
+          chats={sessionsFor(p, allSessions)} onToggle={() => toggle(p.slug)}
+        />
+      ))}
     </nav>
   )
 }
