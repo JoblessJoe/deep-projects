@@ -1,31 +1,22 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { ReactNode } from 'react'
-import { IconUnarchiveOutlineRegular as UnarchiveIcon, IconFolderOpenRegular as OpenIcon, IconChevronLeftOutlineRegular as BackIcon, IconSendOutlineRegular as SendIcon, IconListPenOutlineRegular as InstructionsIcon, IconPaperclipOutlineRegular as PaperclipIcon, IconThinkOutlineRegular as MemoryIcon, IconPinFillRegular as PinFillIcon, IconPinOutlineRegular as PinOutlineIcon, IconChevronDownOutlineRegular as ChevronIcon, IconGoalOutlineRegular as ProjectIcon, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconUnarchiveOutlineRegular as UnarchiveIcon, IconPinFillRegular as PinFillIcon, IconPinOutlineRegular as PinOutlineIcon, IconChevronLeftOutlineRegular as BackIcon, IconChevronDownOutlineRegular as ChevronIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getJson, postJson } from '../api/hostApi.js'
 import { ErrorBox } from '../components/ErrorBox.js'
-import { MoreButton } from '../components/MoreButton.js'
-import { SideRow } from '../components/SideRow.js'
-import { ModelPicker } from '../composer/ModelPicker.js'
 import { useDraftSession } from '../composer/useDraftSession.js'
-import { EditProject } from '../dialogs/EditProject.js'
-import { ShareDialog } from '../dialogs/ShareDialog.js'
-import { shortDate } from '../format/shortDate.js'
-import { openChatMenu, openProjectMenu } from '../menus/contextMenus.js'
-import { InstructionsEditor } from '../project/InstructionsEditor.js'
-import { KnowledgeFiles } from '../project/KnowledgeFiles.js'
-import { Memory } from '../project/Memory.js'
-import { ChatStatusDot } from '../sessions/ChatStatusDot.js'
-import { openChat, sendProjectChat } from '../sessions/chatActions.js'
-import { sessionTitle, sessionsFor } from '../sessions/sessionRows.js'
+import { openProjectMenu } from '../menus/contextMenus.js'
+import { ProjectComposer } from './ProjectComposer.js'
+import { ProjectModal } from './ProjectModal.js'
+import { ProjectSideRows } from './ProjectSideRows.js'
+import { RecentChats } from './RecentChats.js'
+import { sendProjectChat } from '../sessions/chatActions.js'
+import { sessionsFor } from '../sessions/sessionRows.js'
 import { pendingRequests } from '../state/pendingRequests.js'
 import { notifyProjectsChanged, useOnProjectsChanged } from '../state/projectsChanged.js'
 import { selectProject } from '../state/selection.js'
-import { sharingEnabled } from '../state/sharing.js'
-import type { ProjectDetail, SessionRow, Translate } from '../types.js'
+import type { ProjectDetail, SessionRow, SideModal, Translate } from '../types.js'
 
-// Project page: breadcrumb, title, composer, recent chats | side rows
-export type SideModal = 'instructions' | 'knowledge' | 'memory' | 'edit' | 'share' | null
-
+/** Project page: breadcrumb, title, composer, recent chats | side rows. */
 export function ProjectPage({ t, slug, allSessions }: { t: Translate; slug: string; allSessions: SessionRow[] }): ReactNode {
   const [detail, setDetail] = useState<ProjectDetail | null>(null)
   const [notes, setNotes] = useState('')
@@ -109,59 +100,21 @@ export function ProjectPage({ t, slug, allSessions }: { t: Translate; slug: stri
                   <UnarchiveIcon size={14} /> {t('menu.unarchive')}
                 </button>
               )}
-              <div className="dshpx-composer">
-                <textarea
-                  value={text} rows={2} disabled={sending || !detail.path} autoFocus
-                  placeholder={t('page.composer').replace('{name}', detail.name)}
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
-                />
-                <div className="dshpx-composer-foot">
-                  {draftId && <ModelPicker sessionId={draftId} />}
-                  {sendErr && <span className="dshpx-err">{t('page.sendFailed')}</span>}
-                  <button type="button" className="dshpx-send" title={t('page.send')} aria-label={t('page.send')} disabled={!text.trim() || sending} onClick={() => void send()}>
-                    <SendIcon size={16} />
-                  </button>
-                </div>
-              </div>
+              <ProjectComposer
+                t={t} detail={detail} text={text} onTextChange={setText} sending={sending} sendFailed={sendErr}
+                draftId={draftId} onSend={() => void send()}
+              />
 
-              <h2 className="dshpx-recent-h">{t('page.recent')}</h2>
-              {chats.length === 0 && <p className="dshpx-muted">{t('page.noChats')}</p>}
-              <div className="dshpx-recent">
-                {chats.map(r => (
-                  <div key={r.id} className="dshpx-recent-row" role="button" tabIndex={0}
-                    onClick={() => openChat(r.id)} onKeyDown={(e) => { if (e.key === 'Enter') openChat(r.id) }}>
-                    <ChatStatusDot sessionId={r.id} />
-                    <span className="dshpx-recent-title">{sessionTitle(r, t)}</span>
-                    <span className="dshpx-recent-date">{shortDate(r.updatedAt)}</span>
-                    <span className="dshpx-recent-more"><MoreButton label={t('menu.more')} onClick={(e) => openChatMenu(e, r.id, sessionTitle(r, t))} /></span>
-                  </div>
-                ))}
-              </div>
+              <RecentChats t={t} chats={chats} />
             </div>
 
-            <aside className="dshpx-proj-side">
-              <SideRow icon={<ProjectIcon size={16} />} label={t('goal.title')} meta={detail.goal ? '' : t('page.notSet')} action={t('memory.edit')} onClick={() => setModal('edit')} />
-              <SideRow icon={<InstructionsIcon size={16} />} label={t('page.instructions')} action={t('memory.edit')} onClick={() => setModal('instructions')} />
-              <SideRow icon={<PaperclipIcon size={16} />} label={t('page.knowledge')} meta={t('page.files').replace('{n}', String(detail.knowledge.length))} action={t('note.add')} onClick={() => setModal('knowledge')} />
-              <SideRow icon={<MemoryIcon size={16} />} label={t('memory.title')} meta={memCount ? String(memCount) : ''} action={t('page.view')} onClick={() => setModal('memory')} />
-              {sharingEnabled && <SideRow icon={<OpenIcon size={16} />} label={t('share.title')} action={t('share.manage')} onClick={() => setModal('share')} />}
-              {detail.goal && <p className="dshpx-side-goal">{detail.goal}</p>}
-              {detail.path && <p className="dshpx-path">{detail.path}</p>}
-            </aside>
+            <ProjectSideRows t={t} detail={detail} memoryCount={memCount} onOpen={setModal} />
           </div>
         )}
       </div>
 
       {detail && modal && (
-        <Modal open onClose={() => setModal(null)} closeLabel={t('delete.close')} className="dshpx-modal" contentClassName="dshpx-root"
-          title={modal === 'edit' ? t('menu.edit') : modal === 'share' ? t('share.title') : modal === 'instructions' ? t('section.instructions') : modal === 'knowledge' ? t('section.knowledge') : t('memory.title')}>
-          {modal === 'edit' && <EditProject t={t} detail={detail} onDone={() => setModal(null)} />}
-          {modal === 'share' && <ShareDialog t={t} slug={detail.slug} />}
-          {modal === 'instructions' && <InstructionsEditor t={t} detail={detail} onChange={load} />}
-          {modal === 'knowledge' && <KnowledgeFiles t={t} detail={detail} onChange={load} />}
-          {modal === 'memory' && <Memory t={t} slug={detail.slug} notes={notes} onSaved={setNotes} />}
-        </Modal>
+        <ProjectModal t={t} modal={modal} detail={detail} notes={notes} onNotesChange={setNotes} onReload={load} onClose={() => setModal(null)} />
       )}
     </>
   )

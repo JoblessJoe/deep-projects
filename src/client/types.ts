@@ -43,3 +43,6 @@ export type WorkspaceItem = { workspaceId: string; title: string; sessionIds: re
 export type Point = { x: number; y: number }
 
 export type Menus = { open(target: unknown, point: Point): void; close(): void; active: { getSnapshot(): any } }
+
+/** Which dialog the project page has open behind a side row. */
+export type SideModal = 'instructions' | 'knowledge' | 'memory' | 'edit' | 'share' | null
