@@ -70,7 +70,7 @@ export const inject = ['slots', 'locale', 'layout', 'sessions', 'sidebarRight', 
 // Single captured context, set once in apply(); the panel + icon read from it.
 let appCtx: ClientContext | null = null
 function setAppContext(ctx: ClientContext): void { appCtx = ctx }
-type T = (k: keyof typeof en) => string
+type Translate = (k: keyof typeof en) => string
 
 // ---------------------------------------------------------------------------
 // Scoped stylesheet — injected once. Real host tokens so light/dark themes and
@@ -475,7 +475,7 @@ function ensureStyles(): void {
 // ---------------------------------------------------------------------------
 let selectedSlug: string | null = null
 const selectionListeners = new Set<() => void>()
-function select(slug: string | null): void {
+function selectProject(slug: string | null): void {
   if (selectedSlug === slug) return
   selectedSlug = slug
   for (const l of selectionListeners) l()
@@ -555,16 +555,16 @@ function useAssignments(): ReadonlyMap<string, string | null> {
 // ---------------------------------------------------------------------------
 // API helpers — slugs/names in query, JSON body where the host expects one
 // ---------------------------------------------------------------------------
-const q = (p: string) => '/api/deep-projects/' + p
+const apiUrl = (p: string) => '/api/deep-projects/' + p
 
 async function getJson(path: string): Promise<any> {
-  const res = await fetch(q(path), { headers: { accept: 'application/json' } })
+  const res = await fetch(apiUrl(path), { headers: { accept: 'application/json' } })
   const d = await res.json()
   if (path === 'list') setSharingEnabled(d?.sharing === true)
   return d
 }
 async function postJson(path: string, body?: unknown): Promise<any> {
-  const res = await fetch(q(path), {
+  const res = await fetch(apiUrl(path), {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -573,7 +573,7 @@ async function postJson(path: string, body?: unknown): Promise<any> {
 }
 // Raw binary upload: the File's bytes go straight in the body.
 async function postRaw(path: string, bytes: Blob): Promise<any> {
-  const res = await fetch(q(path), { method: 'POST', body: bytes })
+  const res = await fetch(apiUrl(path), { method: 'POST', body: bytes })
   return res.json()
 }
 
@@ -581,7 +581,7 @@ async function postRaw(path: string, bytes: Blob): Promise<any> {
  * the app context is ready. */
 const EMPTY_SESSIONS = { byId: {}, all: [] } as const
 
-function sessionTitle(row: SessionRow, t: T): string {
+function sessionTitle(row: SessionRow, t: Translate): string {
   return row.title?.trim() || t('session.none.title')
 }
 
@@ -663,14 +663,14 @@ function ChatStatusDot({ sessionId }: { sessionId: string }): ReactNode {
 // Panel icon (sidebar entry glyph)
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
-// Change bus: any view that mutates a project calls notifyChanged(); every
+// Change bus: any view that mutates a project calls notifyProjectsChanged(); every
 // list/detail view reloads. pendingRequests (below) carries one-shot asks such as
 // "open the inline editor" (set from the "…" menu).
 // ---------------------------------------------------------------------------
-const changeListeners = new Set<() => void>()
-function notifyChanged(): void { for (const fn of changeListeners) fn() }
-function useOnChanged(fn: () => void): void {
-  useEffect(() => { changeListeners.add(fn); return () => { changeListeners.delete(fn) } }, [fn])
+const projectsChangedListeners = new Set<() => void>()
+function notifyProjectsChanged(): void { for (const fn of projectsChangedListeners) fn() }
+function useOnProjectsChanged(fn: () => void): void {
+  useEffect(() => { projectsChangedListeners.add(fn); return () => { projectsChangedListeners.delete(fn) } }, [fn])
 }
 /** One-shot asks between views, consumed by the view that handles them:
  *  `edit`/`share` = slug whose dialog should open, `create` = tiles page opens its create form
@@ -681,15 +681,15 @@ function setMoveTargets(rows: ProjectRow[]): void { moveTargets = rows }
 
 type Point = { x: number; y: number }
 type Menus = { open(target: unknown, point: Point): void; close(): void; active: { getSnapshot(): any } }
-const menus = (): Menus => (appCtx as any).contextMenus as Menus
+const contextMenuService = (): Menus => (appCtx as any).contextMenus as Menus
 function pointOf(e: { currentTarget: Element }): Point {
   const r = e.currentTarget.getBoundingClientRect()
   return { x: r.left, y: r.bottom }
 }
 function toggleMenu(kind: string, value: Record<string, unknown>, match: (v: any) => boolean, point: Point): void {
-  const active = menus().active.getSnapshot()
-  if (active?.kind === kind && match(active.value)) menus().close()
-  else menus().open({ kind, value }, point)
+  const active = contextMenuService().active.getSnapshot()
+  if (active?.kind === kind && match(active.value)) contextMenuService().close()
+  else contextMenuService().open({ kind, value }, point)
 }
 /** dsh's own chat menu (rename, pin, archive, fork, …) for a session row. */
 function openChatMenu(e: { currentTarget: Element; stopPropagation(): void }, sessionId: string, displayTitle: string): void {
@@ -702,7 +702,7 @@ function openProjectMenu(e: { currentTarget: Element; stopPropagation(): void },
   toggleMenu('dsh-project', { slug: p.slug, name: p.name, path: p.path, starred: !!p.starred, archived: !!p.archived }, v => v.slug === p.slug, pointOf(e))
 }
 function showProject(slug: string): void {
-  select(slug)
+  selectProject(slug)
   appCtx!.layout.selectPanel(PANEL_ID)
 }
 function MoreButton({ label, onClick }: { label: string; onClick: (e: any) => void }): ReactNode {
@@ -757,7 +757,7 @@ function mountSidebarSeat(): () => void {
       return
     }
     region.before(host)
-    if (!seatMounted) { setSeatMounted(true); notifyChanged() }
+    if (!seatMounted) { setSeatMounted(true); notifyProjectsChanged() }
   }
   place()
   // Coalesce to one check per animation frame: this observer watches every
@@ -774,7 +774,7 @@ function mountSidebarSeat(): () => void {
 
 /** Main panel behind a fallback pinned-project row: the Projects page, opened on that project. */
 function PinnedProjectPanel({ slug }: { slug: string }): ReactNode {
-  useEffect(() => { select(slug) }, [slug])
+  useEffect(() => { selectProject(slug) }, [slug])
   return <ProjectsPanel />
 }
 
@@ -824,7 +824,7 @@ function openChat(id: string): void {
 // ---------------------------------------------------------------------------
 // Projects page: header (tabs, search, sort, new) + 2-column tile grid
 // ---------------------------------------------------------------------------
-function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): ReactNode {
+function ProjectsGrid({ t, allSessions }: { t: Translate; allSessions: SessionRow[] }): ReactNode {
   const [rows, setRows] = useState<ProjectRow[] | null>(null)
   const [shared, setShared] = useState<SharedRow[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -832,7 +832,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
   const [creating, setCreating] = useState(false)
   const checkCreate = useCallback(() => { if (pendingRequests.create) { pendingRequests.create = false; setCreating(true) } }, [])
   useEffect(checkCreate, [checkCreate])
-  useOnChanged(checkCreate)
+  useOnProjectsChanged(checkCreate)
   const [archived, setArchived] = useState(false)
   const [byName, setByName] = useState(false)
 
@@ -843,7 +843,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
       .catch(() => setError(t('error.generic')))
   }, [t])
   useEffect(load, [load])
-  useOnChanged(load)
+  useOnProjectsChanged(load)
 
   const f = (filter ?? '').trim().toLowerCase()
   const visible = (rows ?? [])
@@ -879,7 +879,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
       </div>
 
       {creating && (
-        <CreateForm t={t} onDone={(p) => { setCreating(false); notifyChanged(); select(p.slug) }} onCancel={() => setCreating(false)} />
+        <CreateForm t={t} onDone={(p) => { setCreating(false); notifyProjectsChanged(); selectProject(p.slug) }} onCancel={() => setCreating(false)} />
       )}
       {error && <ErrorBox t={t} message={error} onRetry={load} />}
       {!error && rows === null && <p className="dshpx-muted">{t('loading')}</p>}
@@ -890,7 +890,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
       <div className="dshpx-tiles">
         {visible.map(({ p, at }) => (
           <div key={p.slug} className="dshpx-tile" role="button" tabIndex={0}
-            onClick={() => select(p.slug)} onKeyDown={(e) => { if (e.key === 'Enter') select(p.slug) }}>
+            onClick={() => selectProject(p.slug)} onKeyDown={(e) => { if (e.key === 'Enter') selectProject(p.slug) }}>
             <span className="dshpx-tile-icon"><ProjectIcon size={18} /></span>
             <span className="dshpx-tile-text">
               <span className="dshpx-tile-name">{p.name}</span>
@@ -908,7 +908,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
           <div className="dshpx-tiles">
             {shared.filter(p => !f || p.name.toLowerCase().includes(f)).map(p => (
               <div key={p.ref} className="dshpx-tile" role="button" tabIndex={0}
-                onClick={() => select(p.ref)} onKeyDown={(e) => { if (e.key === 'Enter') select(p.ref) }}>
+                onClick={() => selectProject(p.ref)} onKeyDown={(e) => { if (e.key === 'Enter') selectProject(p.ref) }}>
                 <span className="dshpx-tile-icon"><ProjectIcon size={18} /></span>
                 <span className="dshpx-tile-text">
                   <span className="dshpx-tile-name">{p.name}</span>
@@ -1002,7 +1002,7 @@ function ModelPicker({ sessionId }: { sessionId: string }): ReactNode {
 // Project page: breadcrumb, title, composer, recent chats | side rows
 // ---------------------------------------------------------------------------
 type SideModal = 'instructions' | 'knowledge' | 'memory' | 'edit' | 'share' | null
-function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions: SessionRow[] }): ReactNode {
+function ProjectPage({ t, slug, allSessions }: { t: Translate; slug: string; allSessions: SessionRow[] }): ReactNode {
   const [detail, setDetail] = useState<ProjectDetail | null>(null)
   const [notes, setNotes] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -1025,14 +1025,14 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
       .catch(() => setError(t('error.generic')))
   }, [slug, t])
   useEffect(load, [load])
-  useOnChanged(load)
+  useOnProjectsChanged(load)
   // "Edit" from the project "…" menu lands here.
   const checkEdit = useCallback(() => { if (pendingRequests.edit === slug) { pendingRequests.edit = null; setModal('edit') } }, [slug])
   useEffect(checkEdit, [checkEdit])
-  useOnChanged(checkEdit)
+  useOnProjectsChanged(checkEdit)
   const checkShare = useCallback(() => { if (pendingRequests.share === slug) { pendingRequests.share = null; setModal('share') } }, [slug])
   useEffect(checkShare, [checkShare])
-  useOnChanged(checkShare)
+  useOnProjectsChanged(checkShare)
 
   const send = async () => {
     const body = text.trim()
@@ -1045,7 +1045,7 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
   const togglePin = async () => {
     if (!detail) return
     await postJson('star?slug=' + encodeURIComponent(detail.slug), { starred: !detail.starred }).catch(() => {})
-    notifyChanged()
+    notifyProjectsChanged()
   }
 
   const chats = detail ? sessionsFor(detail, allSessions) : []
@@ -1054,8 +1054,8 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
   return (
     <>
       <div className="dshpx-crumbs">
-        <button type="button" className="dshpx-icon-btn dshpx-back" title={t('detail.back')} aria-label={t('detail.back')} onClick={() => select(null)}><BackIcon size={16} /></button>
-        <button type="button" className="dshpx-crumb" onClick={() => select(null)}>{t('tree.title')}</button>
+        <button type="button" className="dshpx-icon-btn dshpx-back" title={t('detail.back')} aria-label={t('detail.back')} onClick={() => selectProject(null)}><BackIcon size={16} /></button>
+        <button type="button" className="dshpx-crumb" onClick={() => selectProject(null)}>{t('tree.title')}</button>
         <span className="dshpx-crumb-sep">/</span>
         {detail && (
           <button type="button" className="dshpx-crumb dshpx-crumb-cur" aria-haspopup="menu" onClick={(e) => openProjectMenu(e, detail)}>
@@ -1081,7 +1081,7 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
               {detail.description && <p className="dshpx-desc">{detail.description}</p>}
               {detail.archived && (
                 <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" type="button" style={{ alignSelf: 'flex-start' }}
-                  onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyChanged() }}>
+                  onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyProjectsChanged() }}>
                   <UnarchiveIcon size={14} /> {t('menu.unarchive')}
                 </button>
               )}
@@ -1155,7 +1155,7 @@ function SideRow({ icon, label, meta, action, onClick }: { icon: ReactNode; labe
 }
 
 /** Owner dialog: list members, add by user name, remove. Server enforces; client validates the name shape. */
-function ShareDialog({ t, slug }: { t: T; slug: string }): ReactNode {
+function ShareDialog({ t, slug }: { t: Translate; slug: string }): ReactNode {
   const [members, setMembers] = useState<string[] | null>(null)
   const [name, setName] = useState('')
   const [err, setErr] = useState<string | null>(null)
@@ -1205,7 +1205,7 @@ function ShareDialog({ t, slug }: { t: T; slug: string }): ReactNode {
 }
 
 /** Read-only view of a project shared with me: goal, instructions, memory, file names. No edit, no chat. */
-function SharedPage({ t, refId }: { t: T; refId: string }): ReactNode {
+function SharedPage({ t, refId }: { t: Translate; refId: string }): ReactNode {
   const [detail, setDetail] = useState<ProjectDetail | null>(null)
   const [notes, setNotes] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -1225,13 +1225,13 @@ function SharedPage({ t, refId }: { t: T; refId: string }): ReactNode {
   }, [refId, t])
   useEffect(() => { setDetail(null); setNotes('') }, [refId])
   useEffect(load, [load])
-  useOnChanged(load)
+  useOnProjectsChanged(load)
   const lines = notes.split('\n').filter(l => l.trim())
   return (
     <>
       <div className="dshpx-crumbs">
-        <button type="button" className="dshpx-icon-btn dshpx-back" title={t('detail.back')} aria-label={t('detail.back')} onClick={() => select(null)}><BackIcon size={16} /></button>
-        <button type="button" className="dshpx-crumb" onClick={() => select(null)}>{t('tree.title')}</button>
+        <button type="button" className="dshpx-icon-btn dshpx-back" title={t('detail.back')} aria-label={t('detail.back')} onClick={() => selectProject(null)}><BackIcon size={16} /></button>
+        <button type="button" className="dshpx-crumb" onClick={() => selectProject(null)}>{t('tree.title')}</button>
         <span className="dshpx-crumb-sep">/</span>
         <span className="dshpx-crumb dshpx-crumb-cur">{detail?.name ?? refId}</span>
       </div>
@@ -1290,13 +1290,13 @@ function SharedPage({ t, refId }: { t: T; refId: string }): ReactNode {
   )
 }
 
-function EditProject({ t, detail, onDone }: { t: T; detail: ProjectDetail; onDone: () => void }): ReactNode {
+function EditProject({ t, detail, onDone }: { t: Translate; detail: ProjectDetail; onDone: () => void }): ReactNode {
   const [v, setV] = useState({ name: detail.name, description: detail.description ?? '', goal: detail.goal ?? '' })
   const [err, setErr] = useState(false)
   const save = async () => {
     const d = await postJson('rename?slug=' + encodeURIComponent(detail.slug), v).catch(() => null)
     if (!d?.ok) { setErr(true); return }
-    notifyChanged(); onDone()
+    notifyProjectsChanged(); onDone()
   }
   return (
     <div className="dshpx-head dshpx-edit">
@@ -1349,7 +1349,7 @@ function ProjectsSidebarGroup(): ReactNode {
   // Mount, and again whenever the selected project changes (pin toggles
   // happen in the detail pane and must surface here without a refresh).
   useEffect(() => { load() }, [load, selected])
-  useOnChanged(load)
+  useOnProjectsChanged(load)
 
   // Sessions snapshot for chat children — always mounted so hook order stays
   // stable across the conditional returns below.
@@ -1438,7 +1438,7 @@ function ProjectsSidebarGroup(): ReactNode {
 // ---------------------------------------------------------------------------
 function CreateForm({
   t, onDone, onCancel,
-}: { t: T; onDone: (p: ProjectRow) => void; onCancel: () => void }): ReactNode {
+}: { t: Translate; onDone: (p: ProjectRow) => void; onCancel: () => void }): ReactNode {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -1526,7 +1526,7 @@ function useLiveProjects(): ProjectRow[] {
     getJson('list').then((r) => { setRows(r?.ok ? (r.projects ?? []) : []) }).catch(() => { setRows([]) })
   }, [])
   useEffect(load, [load])
-  useOnChanged(load)
+  useOnProjectsChanged(load)
   return useMemo(() => rows.filter(r => r.path && !r.archived)
     .sort((a, b) => Number(!!b.starred) - Number(!!a.starred) || a.name.localeCompare(b.name)), [rows])
 }
@@ -1601,7 +1601,7 @@ function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNod
     useEffect(() => {
       if (!(props.open || ours) || scratch || scratchRequested || projects.length === 0) return
       scratchRequested = true
-      void postJson('create', { name: SCRATCH_SLUG }).then(() => { notifyChanged() }).catch(() => { scratchRequested = false })
+      void postJson('create', { name: SCRATCH_SLUG }).then(() => { notifyProjectsChanged() }).catch(() => { scratchRequested = false })
     }, [props.open, ours, scratch, projects.length])
     const projectRows = projects.filter(p => p.slug !== SCRATCH_SLUG)
       .map(p => ({ p, at: lastActive(p, rows) }))
@@ -1611,7 +1611,7 @@ function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNod
       .map(w => ({ w, at: Math.max(0, ...w.sessionIds.map(id => (snap.byId[id] as SessionRow | undefined)?.updatedAt ?? 0)) }))
       .sort((x, y) => y.at - x.at).map(x => x.w)
     const selectedId = ours ? heroMenu.selected : props.selectedId
-    const visible = <T,>(list: T[], idOf: (x: T) => string, all: boolean): T[] => {
+    const visible = <Item,>(list: Item[], idOf: (x: Item) => string, all: boolean): Item[] => {
       if (all || list.length <= PICKER_LIMIT) return list
       const head = list.slice(0, PICKER_LIMIT)
       const sel = list.find(x => idOf(x) === selectedId)
@@ -1639,7 +1639,7 @@ function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNod
       if (id === '::moreWorkspaces') { setShowAll(v => ({ ...v, workspaces: !v.workspaces })); return }
       close()
       if (id === '::add') setAdding(true)
-      else if (id === '::newProject') { pendingRequests.create = true; select(null); appCtx!.layout.selectPanel(PANEL_ID); notifyChanged() }
+      else if (id === '::newProject') { pendingRequests.create = true; selectProject(null); appCtx!.layout.selectPanel(PANEL_ID); notifyProjectsChanged() }
       else if (id.startsWith('p:')) { const p = projects.find(x => 'p:' + x.slug === id); if (p?.path) void startProjectChat(p.path) }
       else props.onPick(id)
     }
@@ -1754,8 +1754,8 @@ function ProjectHeaderButton(props: PropsRuntime<'conversation.session.header.ut
         .catch(() => { if (live) setRows(null) })
     }
     load()
-    changeListeners.add(load)
-    return () => { live = false; changeListeners.delete(load) }
+    projectsChangedListeners.add(load)
+    return () => { live = false; projectsChangedListeners.delete(load) }
   }, [])
 
   const inProject = useMemo(() => !!projectOfSession(rows ?? [], row), [rows, row])
@@ -1778,7 +1778,7 @@ function ProjectHeaderButton(props: PropsRuntime<'conversation.session.header.ut
  * instructions). Used by the main panel's right pane and by the right-sidebar
  * "Project" tab. `compact` trims the delete control for the narrow tab.
  */
-function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: boolean }): ReactNode {
+function ProjectContent({ t, slug, compact }: { t: Translate; slug: string; compact?: boolean }): ReactNode {
   const [detail, setDetail] = useState<ProjectDetail | null>(null)
   const [notes, setNotes] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
@@ -1803,27 +1803,27 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
     if (pendingRequests.edit === slug && detail) { pendingRequests.edit = null; setEditing({ name: detail.name, description: detail.description ?? '', goal: detail.goal ?? '' }) }
   }, [slug, detail])
   useEffect(checkEdit, [checkEdit])
-  useOnChanged(load)
-  useOnChanged(checkEdit)
+  useOnProjectsChanged(load)
+  useOnProjectsChanged(checkEdit)
   useEffect(() => { setEditing(null) }, [slug])
 
   const saveEdit = async () => {
     if (!detail || !editing) return
     const d = await postJson('rename?slug=' + encodeURIComponent(detail.slug), { name: editing.name, description: editing.description, goal: editing.goal }).catch(() => null)
     if (!d?.ok) { setEditErr(true); return }
-    setEditErr(false); setEditing(null); notifyChanged()
+    setEditErr(false); setEditing(null); notifyProjectsChanged()
   }
   const togglePin = async () => {
     if (!detail) return
     await postJson('star?slug=' + encodeURIComponent(detail.slug), { starred: !detail.starred }).catch(() => {})
-    notifyChanged()
+    notifyProjectsChanged()
   }
   const remove = async () => {
     if (!detail) return
     if (!await confirmDelete(detail.name)) return
     await postJson('delete?force=1&slug=' + encodeURIComponent(detail.slug)).catch(() => {})
-    select(null)
-    notifyChanged()
+    selectProject(null)
+    notifyProjectsChanged()
   }
 
   return (
@@ -1859,7 +1859,7 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
               <div className="dshpx-head-actions">
                 {detail.archived && (
                   <button className="dshpx-btn dshpx-btn-ghost dshpx-btn-sm" type="button"
-                    onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyChanged() }}>
+                    onClick={async () => { await postJson('archive?slug=' + encodeURIComponent(detail.slug), { archived: false }).catch(() => {}); notifyProjectsChanged() }}>
                     <UnarchiveIcon size={14} /> {t('menu.unarchive')}
                   </button>
                 )}
@@ -1926,8 +1926,8 @@ function ProjectInfoBody(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLo
         .catch(() => { if (live) setRows(null) })
     }
     load()
-    changeListeners.add(load)
-    return () => { live = false; changeListeners.delete(load) }
+    projectsChangedListeners.add(load)
+    return () => { live = false; projectsChangedListeners.delete(load) }
   }, [])
 
   const project = useMemo(() => projectOfSession(rows ?? [], row) ?? null, [rows, row])
@@ -1957,7 +1957,7 @@ function ProjectInfoBody(props: PropsRuntime<'sidebar.right.pane.tab'> & PropsLo
 // Memory card — the project memory (AGENTS.local.md, auto-loaded into every
 // chat). Quick-add one line, or edit the whole list; agents update it too.
 // ---------------------------------------------------------------------------
-function Memory({ t, slug, notes, onSaved }: { t: T; slug: string; notes: string; onSaved: (notes: string) => void }): ReactNode {
+function Memory({ t, slug, notes, onSaved }: { t: Translate; slug: string; notes: string; onSaved: (notes: string) => void }): ReactNode {
   const [text, setText] = useState('')
   const [draft, setDraft] = useState<string | null>(null)
   const [status, setStatus] = useState<'idle' | 'saving' | 'error'>('idle')
@@ -2035,7 +2035,7 @@ function Memory({ t, slug, notes, onSaved }: { t: T; slug: string; notes: string
 // ---------------------------------------------------------------------------
 function InstructionsEditor({
   t, detail, onChange,
-}: { t: T; detail: ProjectDetail; onChange: () => void }): ReactNode {
+}: { t: Translate; detail: ProjectDetail; onChange: () => void }): ReactNode {
   const [text, setText] = useState(detail.instructions)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   useEffect(() => {
@@ -2079,40 +2079,40 @@ function InstructionsEditor({
 // backoff, a stalled piece aborted by a watchdog, and the server remembers
 // which pieces landed so a retry or re-drop resumes instead of restarting.
 // ---------------------------------------------------------------------------
-const UP_CHUNK = 8 * 1024 * 1024
-const UP_START = 3
-const UP_MAX = 8
-const UP_TRIES = 6
-const UP_STALL = 45_000 // no upload progress for this long = abort + retry the piece
-const UP_AFTER = 10 * 60_000 // server-side work after the last byte (zip unpack)
+const UPLOAD_PIECE_BYTES = 8 * 1024 * 1024
+const UPLOAD_START_PARALLELISM = 3
+const UPLOAD_MAX_PARALLELISM = 8
+const UPLOAD_MAX_TRIES = 6
+const UPLOAD_STALL_MS = 45_000 // no upload progress for this long = abort + retry the piece
+const UPLOAD_SERVER_WORK_MS = 10 * 60_000 // server-side work after the last byte (zip unpack)
 
-type UpJob = { path: string; size: number; sent: number; state: 'wait' | 'up' | 'done' | 'err'; err?: string; file: File }
-type UpBatch = {
-  slug: string; jobs: UpJob[]; more: UpJob[]; t0: number
+type UploadJob = { path: string; size: number; sent: number; state: 'wait' | 'up' | 'done' | 'err'; err?: string; file: File }
+type UploadBatch = {
+  slug: string; jobs: UploadJob[]; more: UploadJob[]; t0: number
   running: boolean; cancel: boolean; live: Set<XMLHttpRequest>
 }
 // The store lives on globalThis: a plugin hot reload (any rebuild or git pull
 // that touches lib/) re-runs this module, and a module-level Map would be
 // replaced by an empty one while the old uploader keeps running unseen.
-const upStore: {
-  batches: Map<string, UpBatch>; refresh: Map<string, () => void>; listeners: Set<() => void>
+const uploadStore: {
+  batches: Map<string, UploadBatch>; refresh: Map<string, () => void>; listeners: Set<() => void>
   version: number; timer: ReturnType<typeof setTimeout> | null
 } = ((globalThis as any).__dshpxUploads ??= { batches: new Map(), refresh: new Map(), listeners: new Set(), version: 0, timer: null })
-const upBatches = upStore.batches
-const upRefresh = upStore.refresh // slug -> reload that project's file list
-const upListeners = upStore.listeners
-const upEmit = (): void => { upStore.version++; upListeners.forEach(f => f()) }
-const upTouch = (): void => { // throttled: progress events fire many times a second
-  if (upStore.timer) return
-  upStore.timer = setTimeout(() => { upStore.timer = null; upEmit() }, 150)
+const uploadBatches = uploadStore.batches
+const uploadRefreshers = uploadStore.refresh // slug -> reload that project's file list
+const uploadListeners = uploadStore.listeners
+const emitUploadChange = (): void => { uploadStore.version++; uploadListeners.forEach(f => f()) }
+const emitUploadProgress = (): void => { // throttled: progress events fire many times a second
+  if (uploadStore.timer) return
+  uploadStore.timer = setTimeout(() => { uploadStore.timer = null; emitUploadChange() }, 150)
 }
-const upSubscribe = (f: () => void): (() => void) => { upListeners.add(f); return () => { upListeners.delete(f) } }
-function useUploads(): UpBatch[] {
-  useSyncExternalStore(upSubscribe, () => upStore.version, () => upStore.version)
-  return Array.from(upBatches.values())
+const subscribeToUploads = (f: () => void): (() => void) => { uploadListeners.add(f); return () => { uploadListeners.delete(f) } }
+function useUploads(): UploadBatch[] {
+  useSyncExternalStore(subscribeToUploads, () => uploadStore.version, () => uploadStore.version)
+  return Array.from(uploadBatches.values())
 }
 
-function xhrSend(
+function sendWithXhr(
   url: string, body: Blob | null, onProgress: (n: number) => void, live: Set<XMLHttpRequest>,
 ): Promise<{ status: number; json: any }> {
   return new Promise((resolve, reject) => {
@@ -2122,8 +2122,8 @@ function xhrSend(
     const end = (): void => { clearTimeout(timer); live.delete(x) }
     live.add(x)
     x.open('POST', url)
-    x.upload.onprogress = (e) => { arm(UP_STALL); onProgress(e.loaded) }
-    x.upload.onload = () => arm(UP_AFTER)
+    x.upload.onprogress = (e) => { arm(UPLOAD_STALL_MS); onProgress(e.loaded) }
+    x.upload.onload = () => arm(UPLOAD_SERVER_WORK_MS)
     x.onerror = () => { end(); reject(new Error('network error')) }
     x.onabort = () => { end(); reject(new Error('stalled or cancelled')) }
     x.onload = () => {
@@ -2132,48 +2132,48 @@ function xhrSend(
       try { json = JSON.parse(x.responseText) } catch { /* proxy error page */ }
       resolve({ status: x.status, json })
     }
-    arm(UP_STALL)
+    arm(UPLOAD_STALL_MS)
     x.send(body)
   })
 }
 
-const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+const sleepMs = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
 /** One pass over every 'wait' job of the batch. Never throws; failures land on the job. */
-async function runBatch(b: UpBatch): Promise<void> {
+async function runUploadBatch(b: UploadBatch): Promise<void> {
   const jobs = b.jobs
   const rt: Array<{ done: number; inflight: Map<number, number>; remaining: number; failed: boolean }> = []
-  let target = UP_START
+  let target = UPLOAD_START_PARALLELISM
   let streak = 0
   let active = 0
   let exhausted = false
   let cursor = 0
   let queue: Array<[number, number]> = []
 
-  const pieces = (j: number): number => Math.ceil(jobs[j].size / UP_CHUNK)
+  const pieces = (j: number): number => Math.ceil(jobs[j].size / UPLOAD_PIECE_BYTES)
   const url = (j: number, extra: string): string =>
-    q('knowledge-upload?slug=' + encodeURIComponent(b.slug) + '&name=' + encodeURIComponent(jobs[j].path) +
-      '&total=' + jobs[j].size + '&chunk=' + UP_CHUNK + '&v=' + jobs[j].file.lastModified + extra)
+    apiUrl('knowledge-upload?slug=' + encodeURIComponent(b.slug) + '&name=' + encodeURIComponent(jobs[j].path) +
+      '&total=' + jobs[j].size + '&chunk=' + UPLOAD_PIECE_BYTES + '&v=' + jobs[j].file.lastModified + extra)
   const upd = (j: number): void => {
     const r = rt[j]
     let s = r.done
     for (const n of r.inflight.values()) s += n
     jobs[j].sent = Math.min(s, jobs[j].size)
-    upTouch()
+    emitUploadProgress()
   }
   const fail = (j: number, e: unknown): void => {
     jobs[j].state = 'err'
     jobs[j].err = (e as Error)?.message || 'failed'
     if (rt[j]) rt[j].failed = true
-    upEmit()
+    emitUploadChange()
   }
   const done = (j: number): void => {
     jobs[j].state = 'done'
     jobs[j].sent = jobs[j].size
-    upEmit()
-    upRefresh.get(b.slug)?.() // show each file as soon as it lands
+    emitUploadChange()
+    uploadRefreshers.get(b.slug)?.() // show each file as soon as it lands
   }
-  const onOk = (): void => { if (++streak >= target * 2 && target < UP_MAX) { target++; streak = 0; spawn() } }
+  const onOk = (): void => { if (++streak >= target * 2 && target < UPLOAD_MAX_PARALLELISM) { target++; streak = 0; spawn() } }
   const onBad = (): void => { target = Math.max(1, target >> 1); streak = 0 }
 
   /** One request with retries. 4xx (except 408/429) is final; everything else backs off and retries. */
@@ -2181,16 +2181,16 @@ async function runBatch(b: UpBatch): Promise<void> {
     for (let fails = 0; ; ) {
       if (b.cancel) throw new Error('cancelled')
       try {
-        const r = await xhrSend(url(j, extra), body, onProg, b.live)
+        const r = await sendWithXhr(url(j, extra), body, onProg, b.live)
         if (r.json?.ok) return r.json
         const err = Object.assign(new Error(r.json?.error || 'HTTP ' + r.status), {
           fatal: r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429,
         })
         throw err
       } catch (e) {
-        if ((e as any).fatal || b.cancel || ++fails >= UP_TRIES) throw e
+        if ((e as any).fatal || b.cancel || ++fails >= UPLOAD_MAX_TRIES) throw e
         onBad()
-        await sleep(Math.min(1000 * 2 ** fails, 15000) * (0.5 + Math.random()))
+        await sleepMs(Math.min(1000 * 2 ** fails, 15000) * (0.5 + Math.random()))
       }
     }
   }
@@ -2198,7 +2198,7 @@ async function runBatch(b: UpBatch): Promise<void> {
   /** Ask the server what it already has (resume), then list the pieces still to send. */
   const plan = async (j: number): Promise<number[]> => {
     const job = jobs[j]
-    job.state = 'up'; job.err = undefined; job.sent = 0; upEmit()
+    job.state = 'up'; job.err = undefined; job.sent = 0; emitUploadChange()
     const n = pieces(j)
     let got: number[] = []
     if (n > 1) {
@@ -2206,7 +2206,7 @@ async function runBatch(b: UpBatch): Promise<void> {
     }
     const have = new Set(got)
     let doneBytes = 0
-    for (const i of have) doneBytes += Math.min(UP_CHUNK, job.size - i * UP_CHUNK)
+    for (const i of have) doneBytes += Math.min(UPLOAD_PIECE_BYTES, job.size - i * UPLOAD_PIECE_BYTES)
     rt[j] = { done: doneBytes, inflight: new Map(), remaining: n - have.size, failed: false }
     upd(j)
     if (rt[j].remaining === 0) {
@@ -2219,8 +2219,8 @@ async function runBatch(b: UpBatch): Promise<void> {
   const piece = async (j: number, idx: number): Promise<void> => {
     const r = rt[j]
     if (r.failed) return
-    const start = idx * UP_CHUNK
-    const end = Math.min(start + UP_CHUNK, jobs[j].size)
+    const start = idx * UPLOAD_PIECE_BYTES
+    const end = Math.min(start + UPLOAD_PIECE_BYTES, jobs[j].size)
     const single = pieces(j) === 1
     try {
       await call(j, '&idx=' + idx + (single ? '&finish=1' : ''), jobs[j].file.slice(start, end), (x) => { r.inflight.set(idx, x); upd(j) })
@@ -2267,55 +2267,55 @@ async function runBatch(b: UpBatch): Promise<void> {
   await new Promise<void>((resolve) => { finishAll = resolve; spawn() })
 }
 
-async function runUploads(b: UpBatch): Promise<void> {
-  b.running = true; upEmit()
+async function runUploadsToCompletion(b: UploadBatch): Promise<void> {
+  b.running = true; emitUploadChange()
   try {
     for (;;) {
-      await runBatch(b)
+      await runUploadBatch(b)
       if (!b.more.length) break
       b.jobs.push(...b.more.splice(0))
     }
   } finally {
     if (b.cancel) for (const j of b.jobs) if (j.state === 'wait' || j.state === 'up') { j.state = 'err'; j.err = 'cancelled' }
-    b.cancel = false; b.running = false; upEmit()
-    upRefresh.get(b.slug)?.()
+    b.cancel = false; b.running = false; emitUploadChange()
+    uploadRefreshers.get(b.slug)?.()
   }
 }
 
 function startUploads(slug: string, items: Array<{ file: File; path: string }>): void {
-  const jobs: UpJob[] = items.filter(i => i.file.size > 0)
+  const jobs: UploadJob[] = items.filter(i => i.file.size > 0)
     .map(i => ({ path: i.path, size: i.file.size, sent: 0, state: 'wait' as const, file: i.file }))
   if (!jobs.length) return
-  const prev = upBatches.get(slug)
-  if (prev?.running) { prev.more.push(...jobs); upEmit(); return } // joins the running batch
-  const b: UpBatch = { slug, jobs, more: [], t0: Date.now(), running: false, cancel: false, live: new Set() }
-  upBatches.set(slug, b)
-  void runUploads(b)
+  const prev = uploadBatches.get(slug)
+  if (prev?.running) { prev.more.push(...jobs); emitUploadChange(); return } // joins the running batch
+  const b: UploadBatch = { slug, jobs, more: [], t0: Date.now(), running: false, cancel: false, live: new Set() }
+  uploadBatches.set(slug, b)
+  void runUploadsToCompletion(b)
 }
 function retryUploads(slug: string): void {
-  const b = upBatches.get(slug)
+  const b = uploadBatches.get(slug)
   if (!b || b.running) return
   for (const j of b.jobs) if (j.state === 'err') { j.state = 'wait'; j.err = undefined }
   b.t0 = Date.now()
-  void runUploads(b)
+  void runUploadsToCompletion(b)
 }
 function cancelUploads(slug: string): void {
-  const b = upBatches.get(slug)
+  const b = uploadBatches.get(slug)
   if (!b?.running) return
   b.cancel = true
   b.live.forEach(x => x.abort())
 }
 function clearUploads(slug: string): void {
-  if (!upBatches.get(slug)?.running) { upBatches.delete(slug); upEmit() }
+  if (!uploadBatches.get(slug)?.running) { uploadBatches.delete(slug); emitUploadChange() }
 }
 
-function fmtEta(sec: number): string {
+function formatEta(sec: number): string {
   if (sec < 60) return Math.ceil(sec) + 's'
   if (sec < 3600) return Math.ceil(sec / 60) + ' min'
   return Math.floor(sec / 3600) + ' h ' + Math.ceil((sec % 3600) / 60) + ' min'
 }
 
-function batchStats(b: UpBatch) {
+function batchStats(b: UploadBatch) {
   const all = [...b.jobs, ...b.more]
   const size = all.reduce((a, j) => a + j.size, 0)
   const sent = all.reduce((a, j) => a + (j.state === 'done' ? j.size : j.sent), 0)
@@ -2326,14 +2326,14 @@ function batchStats(b: UpBatch) {
     pct: size ? Math.floor((100 * sent) / size) : 0,
     files: all.filter(j => j.state === 'done').length,
     failed: all.filter(j => j.state === 'err').length,
-    eta: speed > 0 && b.running ? fmtEta((size - sent) / speed) : '',
+    eta: speed > 0 && b.running ? formatEta((size - sent) / speed) : '',
   }
 }
 
 /** Progress for one batch: overall bar, speed/ETA, per-file rows, cancel/retry/clear. */
 function projectName(slug: string): string { return moveTargets.find(p => p.slug === slug)?.name ?? slug }
 
-function UploadPanel({ t, b, header }: { t: T; b: UpBatch; header?: boolean }): ReactNode {
+function UploadPanel({ t, b, header }: { t: Translate; b: UploadBatch; header?: boolean }): ReactNode {
   const s = batchStats(b)
   const idle = !b.running
   return (
@@ -2372,7 +2372,7 @@ type RemoteUp = { slug: string; name: string; got: number; n: number; total: num
 /** Floating chip, visible everywhere while uploads exist; click it for the progress menu.
  *  Also shows uploads this page doesn't own (started before a reload, or in another tab),
  *  read from the server. */
-function UploadDock({ t }: { t: T }): ReactNode {
+function UploadDock({ t }: { t: Translate }): ReactNode {
   const batches = useUploads()
   const [open, setOpen] = useState(false)
   const [remote, setRemote] = useState<RemoteUp[]>([])
@@ -2410,7 +2410,7 @@ function UploadDock({ t }: { t: T }): ReactNode {
   }, [running.length])
   useEffect(() => { // re-render once a second so speed/ETA keep moving between progress events
     if (!running.length) return
-    const id = setInterval(upEmit, 1000)
+    const id = setInterval(emitUploadChange, 1000)
     return () => clearInterval(id)
   }, [running.length])
   // server-side uploads not covered by a batch running in this page
@@ -2429,7 +2429,7 @@ function UploadDock({ t }: { t: T }): ReactNode {
     if (!finished || open) { setLeaving(false); return }
     const a = setTimeout(() => setLeaving(true), 6000)
     const b = setTimeout(() => {
-      for (const x of upBatches.values()) if (!x.running) clearUploads(x.slug)
+      for (const x of uploadBatches.values()) if (!x.running) clearUploads(x.slug)
       setFlash(false); setLeaving(false)
     }, 6350)
     return () => { clearTimeout(a); clearTimeout(b) }
@@ -2467,7 +2467,7 @@ function UploadDock({ t }: { t: T }): ReactNode {
                   <span className="dshpx-up-pct">{Math.floor((100 * done) / u.total)}%</span>
                 </div>
                 <div className="dshpx-up-sub">
-                  {formatBytes(done)} / {formatBytes(u.total)}{sp > 0 && ` · ${formatBytes(sp)}/s · ~${fmtEta((u.total - done) / sp)} ${t('upload.left')}`}
+                  {formatBytes(done)} / {formatBytes(u.total)}{sp > 0 && ` · ${formatBytes(sp)}/s · ~${formatEta((u.total - done) / sp)} ${t('upload.left')}`}
                 </div>
               </div>
             )
@@ -2487,7 +2487,7 @@ function UploadDock({ t }: { t: T }): ReactNode {
 let dockRoot: ReturnType<typeof createRoot> | null = null
 let dockHost: HTMLElement | null = null
 function mountUploadDock(): () => void {
-  const t = appCtx!.locale.bind('projects') as T
+  const t = appCtx!.locale.bind('projects') as Translate
   dockHost = document.body.appendChild(document.createElement('div'))
   dockRoot = createRoot(dockHost)
   dockRoot.render(<UploadDock t={t} />)
@@ -2499,15 +2499,15 @@ function mountUploadDock(): () => void {
 // ---------------------------------------------------------------------------
 function KnowledgeFiles({
   t, detail, onChange,
-}: { t: T; detail: ProjectDetail; onChange: () => void }): ReactNode {
+}: { t: Translate; detail: ProjectDetail; onChange: () => void }): ReactNode {
   const [dragOver, setDragOver] = useState(false)
   type Item = { file: File; path: string }
   const batch = useUploads().find(x => x.slug === detail.slug)
   const busy = false // uploads run in the background store; picking more just joins the batch
   // the background uploader reloads this list whenever a file lands
   useEffect(() => {
-    upRefresh.set(detail.slug, onChange)
-    return () => { if (upRefresh.get(detail.slug) === onChange) upRefresh.delete(detail.slug) }
+    uploadRefreshers.set(detail.slug, onChange)
+    return () => { if (uploadRefreshers.get(detail.slug) === onChange) uploadRefreshers.delete(detail.slug) }
   }, [detail.slug, onChange])
   const send = (items: Item[]): void => startUploads(detail.slug, items)
 
@@ -2608,7 +2608,7 @@ function formatBytes(n: number): string {
 // ---------------------------------------------------------------------------
 // Small shared bits
 // ---------------------------------------------------------------------------
-function ErrorBox({ t, message, onRetry }: { t: T; message: string; onRetry: () => void }): ReactNode {
+function ErrorBox({ t, message, onRetry }: { t: Translate; message: string; onRetry: () => void }): ReactNode {
   return (
     <div className="dshpx-notice">
       <span>{message || t('error.generic')}</span>
@@ -2649,19 +2649,19 @@ function applyInner(ctx: ClientContext): void {
       { id: 'newChat', label: t('detail.newChat'), icon: { key: 'deep-projects.newChat' }, disabled: !p.path,
         run: () => { if (p.path) void startProjectChat(p.path) } },
       { id: 'edit', label: t('menu.edit'), icon: { key: 'deep-projects.edit' }, separatorBefore: true,
-        run: () => { pendingRequests.edit = p.slug; showProject(p.slug); notifyChanged() } },
+        run: () => { pendingRequests.edit = p.slug; showProject(p.slug); notifyProjectsChanged() } },
       ...(sharingEnabled ? [{ id: 'share', label: t('share.action'), icon: { key: 'deep-projects.open' },
-        run: () => { pendingRequests.share = p.slug; showProject(p.slug); notifyChanged() } }] : []),
+        run: () => { pendingRequests.share = p.slug; showProject(p.slug); notifyProjectsChanged() } }] : []),
       ...(p.archived ? [] : [{ id: 'pin', label: p.starred ? t('row.unpin') : t('row.pin'), icon: { key: p.starred ? 'deep-projects.unpin' : 'deep-projects.pin' },
-        run: async () => { await postJson('star?slug=' + encodeURIComponent(p.slug), { starred: !p.starred }); notifyChanged() } }]),
+        run: async () => { await postJson('star?slug=' + encodeURIComponent(p.slug), { starred: !p.starred }); notifyProjectsChanged() } }]),
       { id: 'archive', label: p.archived ? t('menu.unarchive') : t('menu.archive'), icon: { key: p.archived ? 'deep-projects.unarchive' : 'deep-projects.archive' },
-        run: async () => { await postJson('archive?slug=' + encodeURIComponent(p.slug), { archived: !p.archived }); notifyChanged() } },
+        run: async () => { await postJson('archive?slug=' + encodeURIComponent(p.slug), { archived: !p.archived }); notifyProjectsChanged() } },
       { id: 'delete', label: t('detail.delete'), icon: { key: 'deep-projects.delete' }, danger: true, separatorBefore: true,
         run: async () => {
           if (!await confirmDelete(p.name)) return
           await postJson('delete?force=1&slug=' + encodeURIComponent(p.slug))
-          if (getSelectedSlug() === p.slug) select(null)
-          notifyChanged()
+          if (getSelectedSlug() === p.slug) selectProject(null)
+          notifyProjectsChanged()
         } },
     ],
   }), 'deep-projects: project menu')
@@ -2693,7 +2693,7 @@ function applyInner(ctx: ClientContext): void {
         const r = await sessions.using(sessionId, { source: 'controllerOperation' }, () => postJson('move', { sessionId, slug }))
         if (!r?.ok) throw new Error(r?.error ?? 'move failed')
         await sessions.refreshProjections(sessionId).catch(() => {})
-        notifyChanged()
+        notifyProjectsChanged()
       }
       return [
         { id: 'move', label: t('menu.moveTo'), icon: { key: 'deep-projects.open' }, disabled: rows.length === 0,
@@ -2747,14 +2747,14 @@ function applyInner(ctx: ClientContext): void {
   }, 'deep-projects: submenu fit')
   // Move targets for the chat "…" menu, kept fresh via the change bus. Wrapped
   // in an effect so hot reload removes the old listener (a bare
-  // changeListeners.add would leak one fetch-per-reload forever).
+  // projectsChangedListeners.add would leak one fetch-per-reload forever).
   ctx.effect(() => {
     const loadTargets = (): void => {
       getJson('list').then((r) => { setMoveTargets(r?.ok ? (r.projects ?? []) : []) }).catch(() => {})
     }
     loadTargets()
-    changeListeners.add(loadTargets)
-    return () => { changeListeners.delete(loadTargets) }
+    projectsChangedListeners.add(loadTargets)
+    return () => { projectsChangedListeners.delete(loadTargets) }
   }, 'deep-projects: move targets')
 
   // Explicit chat→project assignments (the move route records them), so chat
@@ -2766,8 +2766,8 @@ function applyInner(ctx: ClientContext): void {
         .catch(() => {})
     }
     loadAssignments()
-    changeListeners.add(loadAssignments)
-    return () => { changeListeners.delete(loadAssignments) }
+    projectsChangedListeners.add(loadAssignments)
+    return () => { projectsChangedListeners.delete(loadAssignments) }
   }, 'deep-projects: chat assignments')
 
   // W10: prune move records for chats deleted in dsh (no delete event exists
@@ -2820,7 +2820,7 @@ function applyInner(ctx: ClientContext): void {
   ctx.effect(() => {
     const onClick = (e: MouseEvent): void => {
       const row = (e.target as Element | null)?.closest?.('button, a, [role="button"], [role="menuitem"]')
-      if (row?.querySelector('.dshpx-nav-icon')) select(null)
+      if (row?.querySelector('.dshpx-nav-icon')) selectProject(null)
     }
     document.addEventListener('click', onClick, true)
     return () => { document.removeEventListener('click', onClick, true) }
@@ -2847,8 +2847,8 @@ function applyInner(ctx: ClientContext): void {
       }).catch(() => {})
     }
     sync()
-    changeListeners.add(sync)
-    return () => { live = false; changeListeners.delete(sync); clear() }
+    projectsChangedListeners.add(sync)
+    return () => { live = false; projectsChangedListeners.delete(sync); clear() }
   }), 'deep-projects: sidebar rows (stock dsh)')
 
   // Right-sidebar "Project" tab: a page type opened from the chat header. The
@@ -2909,7 +2909,7 @@ function applyInner(ctx: ClientContext): void {
       if (!saved) { restoring = false; return }
       try {
         ctx.layout.selectPanel(saved.panel as MainPanelId)
-        select(saved.slug)
+        selectProject(saved.slug)
         restoring = false
         save()
       } catch {
