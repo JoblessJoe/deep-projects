@@ -216,7 +216,7 @@ export const CSS = `
 @media (hover: none) { .dshpx-lead-arrow { display: inline-flex; } .dshpx-lead-folder { visibility: hidden; } }
 
 /* ---- sidebar group (own seat above the workspace list): mirrors dsh workspace rows ---- */
-.dshpx-seat { flex: none; }
+.dshpx-seat { flex: none; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 :is([class$="_collapsed"], [class*="_collapsed "]) .dshpx-seat { display: none; }
 .dshpx-side { display: flex; flex-direction: column; margin: 4px 0 8px; }
 .dshpx-side-row {
