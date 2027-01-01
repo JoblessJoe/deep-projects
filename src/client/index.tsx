@@ -69,6 +69,7 @@ export const inject = ['slots', 'locale', 'layout', 'sessions', 'sidebarRight', 
 
 // Single captured context, set once in apply(); the panel + icon read from it.
 let appCtx: ClientContext | null = null
+function setAppContext(ctx: ClientContext): void { appCtx = ctx }
 type T = (k: keyof typeof en) => string
 
 // ---------------------------------------------------------------------------
@@ -479,6 +480,8 @@ function select(slug: string | null): void {
   selectedSlug = slug
   for (const l of selectionListeners) l()
 }
+/** Slug (or `owner:slug` ref) of the open project; null on the tiles page. */
+function getSelectedSlug(): string | null { return selectedSlug }
 function subscribeSelection(cb: () => void): () => void {
   selectionListeners.add(cb)
   return () => { selectionListeners.delete(cb) }
@@ -506,10 +509,10 @@ interface SharedRow { ref: string; owner: string; slug: string; name: string; de
 // Set from every /list response. `sharing` is absent unless the server runs with DSH_PROJECTS_SHARING=1,
 // so with sharing off none of the share UI renders.
 let sharingEnabled = false
+function setSharingEnabled(on: boolean): void { sharingEnabled = on }
 const isRef = (s: string | null): s is string => !!s && s.includes(':')
 // Same rule as USER_NAME_RE in src/scope.ts.
 const USER_NAME_RE = /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,63}$/
-let shareRequest: string | null = null
 interface ProjectDetail extends ProjectRow {
   goal?: string
   instructions: string
@@ -557,7 +560,7 @@ const q = (p: string) => '/api/deep-projects/' + p
 async function getJson(path: string): Promise<any> {
   const res = await fetch(q(path), { headers: { accept: 'application/json' } })
   const d = await res.json()
-  if (path === 'list') sharingEnabled = d?.sharing === true
+  if (path === 'list') setSharingEnabled(d?.sharing === true)
   return d
 }
 async function postJson(path: string, body?: unknown): Promise<any> {
@@ -661,18 +664,20 @@ function ChatStatusDot({ sessionId }: { sessionId: string }): ReactNode {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Change bus: any view that mutates a project calls notifyChanged(); every
-// list/detail view reloads. editRequest asks the detail header to open its
-// inline editor (set from the "…" menu).
+// list/detail view reloads. pendingRequests (below) carries one-shot asks such as
+// "open the inline editor" (set from the "…" menu).
 // ---------------------------------------------------------------------------
 const changeListeners = new Set<() => void>()
 function notifyChanged(): void { for (const fn of changeListeners) fn() }
 function useOnChanged(fn: () => void): void {
   useEffect(() => { changeListeners.add(fn); return () => { changeListeners.delete(fn) } }, [fn])
 }
-let editRequest: string | null = null
-/** Set by the new-chat picker's "New project": the tiles page opens its create form. */
-let createRequest = false
+/** One-shot asks between views, consumed by the view that handles them:
+ *  `edit`/`share` = slug whose dialog should open, `create` = tiles page opens its create form
+ *  (set by the new-chat picker's "New project"). */
+const pendingRequests = { edit: null as string | null, share: null as string | null, create: false }
 let moveTargets: ProjectRow[] = []
+function setMoveTargets(rows: ProjectRow[]): void { moveTargets = rows }
 
 type Point = { x: number; y: number }
 type Menus = { open(target: unknown, point: Point): void; close(): void; active: { getSnapshot(): any } }
@@ -734,6 +739,7 @@ function ProjectsPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactNo
 // dsh update renames them, the seat never mounts and pinned projects fall back
 // to plain panel rows — say so loudly instead of degrading silently.
 let seatMounted = false
+function setSeatMounted(mounted: boolean): void { seatMounted = mounted }
 function mountSidebarSeat(): () => void {
   const host = document.createElement('div')
   host.className = 'dshpx-seat'
@@ -751,7 +757,7 @@ function mountSidebarSeat(): () => void {
       return
     }
     region.before(host)
-    if (!seatMounted) { seatMounted = true; notifyChanged() }
+    if (!seatMounted) { setSeatMounted(true); notifyChanged() }
   }
   place()
   // Coalesce to one check per animation frame: this observer watches every
@@ -763,7 +769,7 @@ function mountSidebarSeat(): () => void {
   }
   const mo = new MutationObserver(schedule)
   mo.observe(document.body, { childList: true, subtree: true })
-  return () => { if (raf) cancelAnimationFrame(raf); mo.disconnect(); root.unmount(); host.remove(); seatMounted = false }
+  return () => { if (raf) cancelAnimationFrame(raf); mo.disconnect(); root.unmount(); host.remove(); setSeatMounted(false) }
 }
 
 /** Main panel behind a fallback pinned-project row: the Projects page, opened on that project. */
@@ -824,7 +830,7 @@ function ProjectsGrid({ t, allSessions }: { t: T; allSessions: SessionRow[] }): 
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  const checkCreate = useCallback(() => { if (createRequest) { createRequest = false; setCreating(true) } }, [])
+  const checkCreate = useCallback(() => { if (pendingRequests.create) { pendingRequests.create = false; setCreating(true) } }, [])
   useEffect(checkCreate, [checkCreate])
   useOnChanged(checkCreate)
   const [archived, setArchived] = useState(false)
@@ -1021,10 +1027,10 @@ function ProjectPage({ t, slug, allSessions }: { t: T; slug: string; allSessions
   useEffect(load, [load])
   useOnChanged(load)
   // "Edit" from the project "…" menu lands here.
-  const checkEdit = useCallback(() => { if (editRequest === slug) { editRequest = null; setModal('edit') } }, [slug])
+  const checkEdit = useCallback(() => { if (pendingRequests.edit === slug) { pendingRequests.edit = null; setModal('edit') } }, [slug])
   useEffect(checkEdit, [checkEdit])
   useOnChanged(checkEdit)
-  const checkShare = useCallback(() => { if (shareRequest === slug) { shareRequest = null; setModal('share') } }, [slug])
+  const checkShare = useCallback(() => { if (pendingRequests.share === slug) { pendingRequests.share = null; setModal('share') } }, [slug])
   useEffect(checkShare, [checkShare])
   useOnChanged(checkShare)
 
@@ -1633,7 +1639,7 @@ function wrapWorkspacePicker(Stock: (p: any) => ReactNode): (p: any) => ReactNod
       if (id === '::moreWorkspaces') { setShowAll(v => ({ ...v, workspaces: !v.workspaces })); return }
       close()
       if (id === '::add') setAdding(true)
-      else if (id === '::newProject') { createRequest = true; select(null); appCtx!.layout.selectPanel(PANEL_ID); notifyChanged() }
+      else if (id === '::newProject') { pendingRequests.create = true; select(null); appCtx!.layout.selectPanel(PANEL_ID); notifyChanged() }
       else if (id.startsWith('p:')) { const p = projects.find(x => 'p:' + x.slug === id); if (p?.path) void startProjectChat(p.path) }
       else props.onPick(id)
     }
@@ -1794,7 +1800,7 @@ function ProjectContent({ t, slug, compact }: { t: T; slug: string; compact?: bo
   const [editing, setEditing] = useState<{ name: string; description: string; goal: string } | null>(null)
   const [editErr, setEditErr] = useState(false)
   const checkEdit = useCallback(() => {
-    if (editRequest === slug && detail) { editRequest = null; setEditing({ name: detail.name, description: detail.description ?? '', goal: detail.goal ?? '' }) }
+    if (pendingRequests.edit === slug && detail) { pendingRequests.edit = null; setEditing({ name: detail.name, description: detail.description ?? '', goal: detail.goal ?? '' }) }
   }, [slug, detail])
   useEffect(checkEdit, [checkEdit])
   useOnChanged(load)
@@ -2619,7 +2625,7 @@ export function apply(ctx: ClientContext): void {
   try { applyInner(ctx) } catch (e) { console.error('deep-projects: apply failed', e); throw e }
 }
 function applyInner(ctx: ClientContext): void {
-  appCtx = ctx
+  setAppContext(ctx)
   ensureStyles()
   const t = ctx.locale.bind('projects')
 
@@ -2643,9 +2649,9 @@ function applyInner(ctx: ClientContext): void {
       { id: 'newChat', label: t('detail.newChat'), icon: { key: 'deep-projects.newChat' }, disabled: !p.path,
         run: () => { if (p.path) void startProjectChat(p.path) } },
       { id: 'edit', label: t('menu.edit'), icon: { key: 'deep-projects.edit' }, separatorBefore: true,
-        run: () => { editRequest = p.slug; showProject(p.slug); notifyChanged() } },
+        run: () => { pendingRequests.edit = p.slug; showProject(p.slug); notifyChanged() } },
       ...(sharingEnabled ? [{ id: 'share', label: t('share.action'), icon: { key: 'deep-projects.open' },
-        run: () => { shareRequest = p.slug; showProject(p.slug); notifyChanged() } }] : []),
+        run: () => { pendingRequests.share = p.slug; showProject(p.slug); notifyChanged() } }] : []),
       ...(p.archived ? [] : [{ id: 'pin', label: p.starred ? t('row.unpin') : t('row.pin'), icon: { key: p.starred ? 'deep-projects.unpin' : 'deep-projects.pin' },
         run: async () => { await postJson('star?slug=' + encodeURIComponent(p.slug), { starred: !p.starred }); notifyChanged() } }]),
       { id: 'archive', label: p.archived ? t('menu.unarchive') : t('menu.archive'), icon: { key: p.archived ? 'deep-projects.unarchive' : 'deep-projects.archive' },
@@ -2654,7 +2660,7 @@ function applyInner(ctx: ClientContext): void {
         run: async () => {
           if (!await confirmDelete(p.name)) return
           await postJson('delete?force=1&slug=' + encodeURIComponent(p.slug))
-          if (selectedSlug === p.slug) select(null)
+          if (getSelectedSlug() === p.slug) select(null)
           notifyChanged()
         } },
     ],
@@ -2744,7 +2750,7 @@ function applyInner(ctx: ClientContext): void {
   // changeListeners.add would leak one fetch-per-reload forever).
   ctx.effect(() => {
     const loadTargets = (): void => {
-      getJson('list').then((r) => { moveTargets = r?.ok ? (r.projects ?? []) : [] }).catch(() => {})
+      getJson('list').then((r) => { setMoveTargets(r?.ok ? (r.projects ?? []) : []) }).catch(() => {})
     }
     loadTargets()
     changeListeners.add(loadTargets)
@@ -2892,7 +2898,7 @@ function applyInner(ctx: ClientContext): void {
       const panel = ctx.layout.panelInfo.getSnapshot().activePanelId
       clearTimeout(timer)
       try {
-        if (ours(panel)) sessionStorage.setItem(KEY, JSON.stringify({ panel, slug: selectedSlug }))
+        if (ours(panel)) sessionStorage.setItem(KEY, JSON.stringify({ panel, slug: getSelectedSlug() }))
         else timer = setTimeout(() => { try { sessionStorage.removeItem(KEY) } catch {} }, 300)
       } catch {}
     }
