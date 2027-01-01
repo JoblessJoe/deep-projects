@@ -1,4 +1,4 @@
-import { json, parse } from '../http.js'
+import { json, parse } from '../http/index.js'
 import { NotSharedError, resolveShared, userOfRoot } from '../share.js'
 import type { Route } from './routeTypes.js'
 

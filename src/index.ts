@@ -15,14 +15,14 @@
 // Layout: scope.ts (per-user roots) · http.ts (responses, logging) · uploads.ts
 // · routes.ts (route table + dispatch + move) · tools.ts (agent tools) · core.ts (data).
 
-import { projectsRoot, rootForCwd, liveCwds } from './scope.js'
+import { projectsRoot, rootForCwd, liveCwds } from './scope/index.js'
 import { routeTable, dispatch } from './routes/index.js'
 import { buildTools } from './tools/index.js'
 
 // Re-export the core so the test suite can drive it directly (and so the
 // route layer stays the only consumer of dsh ctx).
 export * from './projects/index.js'
-export { InvalidUserError, USER_NAME_RE, rootForRequest, rootForCwd } from './scope.js'
+export { InvalidUserError, USER_NAME_RE, rootForRequest, rootForCwd } from './scope/index.js'
 export { buildRoutes, routeTable, dispatch, handleMove } from './routes/index.js'
 export { buildTools } from './tools/index.js'
 export { activeParts, pruneParts } from './uploads/index.js'

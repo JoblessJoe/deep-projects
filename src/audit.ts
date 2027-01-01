@@ -2,8 +2,8 @@
 // never records file contents or memory text (only names and sizes).
 import { homedir } from 'node:os'
 import { join, dirname, basename } from 'node:path'
-import { appendRotating } from './http.js'
-import { USER_NAME_RE, userRoot } from './scope.js'
+import { appendRotating } from './http/index.js'
+import { USER_NAME_RE, userRoot } from './scope/index.js'
 
 // One file per user (`deep-projects-audit.<name|owner>.log`, 1 MB rotation each), so one user's
 // activity can never rotate another's history away. `user` is a validated sub-user name or 'owner';

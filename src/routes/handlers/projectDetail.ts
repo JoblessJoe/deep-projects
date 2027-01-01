@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { json, parse } from '../../http.js'
+import { json, parse } from '../../http/index.js'
 import { getProject } from '../../projects/index.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
 

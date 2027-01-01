@@ -1,5 +1,3 @@
-import { en } from '../locales'
-import { en } from '../locales.js'
 
 export type FileToUpload = { file: File; path: string }
 

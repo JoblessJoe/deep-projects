@@ -5,10 +5,10 @@ import { rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { fail, json, parse } from '../http.js'
+import { fail, json, parse } from '../http/index.js'
 import {
   QuotaError, capStream, checkFileSize, checkQuota, invalidateUsage, limits, meterStream, quotaResponse, release, reserve,
-} from '../quota.js'
+} from '../quota/index.js'
 import { unpackZip } from './unpackZip.js'
 
 /** Chunked mode (?offset=&total=): the client sends big files in pieces

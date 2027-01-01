@@ -1,9 +1,9 @@
 // Knowledge-file uploads: whole file, ?offset= chunks, or ?chunk= pieces.
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { fail, json, parse } from '../http.js'
+import { fail, json, parse } from '../http/index.js'
 import { assertInsideKnowledge, listProjects, validKnowledgeName } from '../projects/index.js'
-import { QuotaError, invalidateUsage, quotaResponse } from '../quota.js'
+import { QuotaError, invalidateUsage, quotaResponse } from '../quota/index.js'
 import { pieceUpload } from './pieceUpload.js'
 import { streamedFileUpload } from './streamedFileUpload.js'
 

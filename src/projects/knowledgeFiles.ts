@@ -2,7 +2,7 @@
 import { cp, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { listFilesRecursively } from '../files/listFilesRecursively.js'
-import { checkFileSize, checkQuota, invalidateUsage } from '../quota.js'
+import { checkFileSize, checkQuota, invalidateUsage } from '../quota/index.js'
 import { KNOWLEDGE_DIR } from './constants.js'
 import { listProjects } from './projectState.js'
 import { assertSlug } from './slug.js'

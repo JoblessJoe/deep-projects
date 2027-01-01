@@ -1,6 +1,6 @@
-import { BodyTooLargeError, fail, json } from '../http.js'
+import { BodyTooLargeError, fail, json } from '../http/index.js'
 import { auditRoute, peekBody } from '../audit.js'
-import { InvalidUserError, rootForRequest } from '../scope.js'
+import { InvalidUserError, rootForRequest } from '../scope/index.js'
 import { sharingOn } from '../share.js'
 import { handleSharedProjectRoute } from './sharedProjectRoute.js'
 import type { Route } from './routeTypes.js'

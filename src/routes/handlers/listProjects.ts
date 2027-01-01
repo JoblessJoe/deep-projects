@@ -1,8 +1,8 @@
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { json } from '../../http.js'
+import { json } from '../../http/index.js'
 import { gcRootLazy, listProjects } from '../../projects/index.js'
-import { usageInfo } from '../../quota.js'
+import { usageInfo } from '../../quota/index.js'
 import { sharedWithMe, sharingOn, userOfRoot } from '../../share.js'
 
 /** GET /list — every project with its path and knowledge file count, plus usage and shared projects. */

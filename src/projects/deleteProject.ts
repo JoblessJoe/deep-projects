@@ -1,6 +1,6 @@
 import { mkdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { invalidateUsage } from '../quota.js'
+import { invalidateUsage } from '../quota/index.js'
 import { loadFullState, saveState } from './projectState.js'
 import { withRootLock } from './rootLock.js'
 import { assertSlug } from './slug.js'

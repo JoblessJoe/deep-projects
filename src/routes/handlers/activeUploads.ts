@@ -1,4 +1,4 @@
-import { json } from '../../http.js'
+import { json } from '../../http/index.js'
 import { activeParts, pruneParts } from '../../uploads/index.js'
 
 /** GET /uploads — piece uploads that received data in the last 90 s (any tab), for the progress chip.

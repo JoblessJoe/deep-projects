@@ -1,7 +1,7 @@
 import { join } from 'node:path'
-import { fail, json, readJson } from '../../http.js'
+import { fail, json, readJson } from '../../http/index.js'
 import { createProject } from '../../projects/index.js'
-import { QuotaError, quotaResponse } from '../../quota.js'
+import { QuotaError, quotaResponse } from '../../quota/index.js'
 
 type CreateBody = { name?: unknown; description?: unknown }
 

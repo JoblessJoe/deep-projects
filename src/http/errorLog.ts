@@ -1,0 +1,30 @@
+// Error logging: console plus a size-rotated file under ~/.dsh/logs.
+import { homedir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { appendFileSync, mkdirSync, statSync, renameSync } from 'node:fs'
+
+export const LOG_FILE = join(homedir(), '.dsh', 'logs', 'deep-projects.log')
+export const LOG_MAX_BYTES = 1024 * 1024
+
+/** Append a line, rotating to <file>.1 past 1 MB. Throws on I/O failure (callers swallow). */
+export function appendRotating(file: string, line: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  try { if (statSync(file).size > LOG_MAX_BYTES) renameSync(file, file + '.1') } catch { /* no log yet */ }
+  appendFileSync(file, line)
+}
+
+/** Log an error with route + slug context (console and ~/.dsh/logs/deep-projects.log).
+ *  Never throws: logging must not turn one failure into two. */
+export function logError(request: Request | null, error: unknown): void {
+  try {
+    let where = ''
+    if (request) {
+      const u = new URL(request.url)
+      where = `${request.method} ${u.pathname}${u.search} `
+    }
+    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    const line = `${new Date().toISOString()} deep-projects ERROR ${where}${detail}\n`
+    console.error(line.trimEnd())
+    appendRotating(LOG_FILE, line)
+  } catch { /* ignore */ }
+}

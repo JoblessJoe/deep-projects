@@ -4,7 +4,7 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { invalidateUsage, limits, rootUsage } from '../quota.js'
+import { invalidateUsage, limits, rootUsage } from '../quota/index.js'
 import { listProjects } from './projectState.js'
 import { assertSlug } from './slug.js'
 

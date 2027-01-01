@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path'
-import { fail, json, readJson } from '../../http.js'
+import { fail, json, readJson } from '../../http/index.js'
 import { isValidSlug, setChatProject } from '../../projects/index.js'
-import { rootForCwd, rootForRequest } from '../../scope.js'
+import { rootForCwd, rootForRequest } from '../../scope/index.js'
 
 type MoveBody = { sessionId?: string; slug?: string | null }
 

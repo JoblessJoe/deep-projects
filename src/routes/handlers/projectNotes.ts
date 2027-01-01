@@ -1,4 +1,4 @@
-import { fail, json, parse, readJson } from '../../http.js'
+import { fail, json, parse, readJson } from '../../http/index.js'
 import { appendNote, readNotes, setNotes } from '../../projects/index.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
 

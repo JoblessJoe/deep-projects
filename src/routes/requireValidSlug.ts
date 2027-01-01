@@ -1,4 +1,4 @@
-import { fail, parse } from '../http.js'
+import { fail, parse } from '../http/index.js'
 import { isValidSlug } from '../projects/index.js'
 
 /** A 400 response when the `slug` query parameter is malformed, otherwise null. */

@@ -1,4 +1,4 @@
-import { BodyTooLargeError, fail, json, parse, readJson } from '../../http.js'
+import { BodyTooLargeError, fail, json, parse, readJson } from '../../http/index.js'
 import { INSTRUCTIONS_MAX, instructionsTooLarge, setInstructions } from '../../projects/index.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
 

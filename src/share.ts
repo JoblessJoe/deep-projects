@@ -4,7 +4,7 @@
 // not by the OS: an agent shell with filesystem access can still touch the owner's tree.
 import { readFile, readdir, writeFile, rename } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { USER_NAME_RE, userRoot, userProjectsRoot } from './scope.js'
+import { USER_NAME_RE, userRoot, userProjectsRoot } from './scope/index.js'
 import { isValidSlug, getProject, listProjects, withRootLock } from './projects/index.js'
 
 export const sharingOn = () => userRoot() !== '' && process.env.DSH_PROJECTS_SHARING === '1'

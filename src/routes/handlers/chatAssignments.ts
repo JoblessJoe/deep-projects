@@ -1,4 +1,4 @@
-import { json, readJson } from '../../http.js'
+import { json, readJson } from '../../http/index.js'
 import { listChatProjects, pruneChatProjects } from '../../projects/index.js'
 
 /** GET /assignments — explicit chat→project moves (recorded by the move route). The

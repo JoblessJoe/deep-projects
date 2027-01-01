@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { checkProjectCount, checkQuota } from '../quota.js'
+import { checkProjectCount, checkQuota } from '../quota/index.js'
 import { writeFileAtomically } from './atomicWrite.js'
 import { AGENTS_NAME, DEFAULT_AGENTS, KNOWLEDGE_DIR } from './constants.js'
 import { loadFullState, saveState } from './projectState.js'

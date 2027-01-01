@@ -1,6 +1,6 @@
-import { fail, json, parse } from '../../http.js'
+import { fail, json, parse } from '../../http/index.js'
 import { deleteProject } from '../../projects/index.js'
-import { chatsInProject, liveCwds } from '../../scope.js'
+import { chatsInProject, liveCwds } from '../../scope/index.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
 import type { Deps, Route } from '../routeTypes.js'
 

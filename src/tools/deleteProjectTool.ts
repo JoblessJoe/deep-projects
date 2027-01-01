@@ -1,6 +1,6 @@
 import { auditTool } from '../audit.js'
 import { deleteProject } from '../projects/index.js'
-import { chatsInProject } from '../scope.js'
+import { chatsInProject } from '../scope/index.js'
 import { renderAsJson } from './toolOutput.js'
 import type { AgentTool, ToolContext } from './toolTypes.js'
 

@@ -1,5 +1,5 @@
 import { rm, stat } from 'node:fs/promises'
-import { checkFileSize, checkQuota, invalidateUsage } from '../quota.js'
+import { checkFileSize, checkQuota, invalidateUsage } from '../quota/index.js'
 
 /** Unpack <name>.zip into <name>/ and drop the archive. The unpacked size is checked against the
  *  quota first, and on any failure the archive and partial output are removed (a retried finish must

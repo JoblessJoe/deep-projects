@@ -1,4 +1,4 @@
-import { fail, json, parse, readJson } from '../../http.js'
+import { fail, json, parse, readJson } from '../../http/index.js'
 import { getProject } from '../../projects/index.js'
 import { readMembers, setMember, sharingOn } from '../../share.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
