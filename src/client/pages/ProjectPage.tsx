@@ -1,10 +1,10 @@
 import { useEffect, useState, useCallback } from 'react'
 import type { ReactNode } from 'react'
-import { IconUnarchiveOutlineRegular as UnarchiveIcon, IconPinFillRegular as PinFillIcon, IconPinOutlineRegular as PinOutlineIcon, IconChevronLeftOutlineRegular as BackIcon, IconChevronDownOutlineRegular as ChevronIcon } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconUnarchiveOutlineRegular as UnarchiveIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getJson, postJson } from '../api/hostApi.js'
 import { ErrorBox } from '../components/ErrorBox.js'
 import { useDraftSession } from '../composer/useDraftSession.js'
-import { openProjectMenu } from '../menus/contextMenus.js'
+import { ProjectBreadcrumbs } from './ProjectBreadcrumbs.js'
 import { ProjectComposer } from './ProjectComposer.js'
 import { ProjectModal } from './ProjectModal.js'
 import { ProjectSideRows } from './ProjectSideRows.js'
@@ -13,7 +13,6 @@ import { sendProjectChat } from '../sessions/chatActions.js'
 import { sessionsFor } from '../sessions/sessionRows.js'
 import { pendingRequests } from '../state/pendingRequests.js'
 import { notifyProjectsChanged, useOnProjectsChanged } from '../state/projectsChanged.js'
-import { selectProject } from '../state/selection.js'
 import type { ProjectDetail, SessionRow, SideModal, Translate } from '../types.js'
 
 /** Project page: breadcrumb, title, composer, recent chats | side rows. */
@@ -68,23 +67,7 @@ export function ProjectPage({ t, slug, allSessions }: { t: Translate; slug: stri
 
   return (
     <>
-      <div className="dshpx-crumbs">
-        <button type="button" className="dshpx-icon-btn dshpx-back" title={t('detail.back')} aria-label={t('detail.back')} onClick={() => selectProject(null)}><BackIcon size={16} /></button>
-        <button type="button" className="dshpx-crumb" onClick={() => selectProject(null)}>{t('tree.title')}</button>
-        <span className="dshpx-crumb-sep">/</span>
-        {detail && (
-          <button type="button" className="dshpx-crumb dshpx-crumb-cur" aria-haspopup="menu" onClick={(e) => openProjectMenu(e, detail)}>
-            {detail.name} <ChevronIcon size={14} />
-          </button>
-        )}
-        <span className="dshpx-crumbs-end">
-          {detail && !detail.archived && (
-            <button type="button" className="dshpx-icon-btn" title={detail.starred ? t('detail.unstar') : t('detail.star')} onClick={() => void togglePin()}>
-              {detail.starred ? <PinFillIcon size={16} className="dshpx-pin-on" /> : <PinOutlineIcon size={16} />}
-            </button>
-          )}
-        </span>
-      </div>
+      <ProjectBreadcrumbs t={t} detail={detail} onTogglePin={() => void togglePin()} />
 
       <div className="dshpx-page-inner">
         {error && <ErrorBox t={t} message={error} onRetry={load} />}
