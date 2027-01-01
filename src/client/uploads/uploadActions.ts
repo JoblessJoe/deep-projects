@@ -1,3 +1,4 @@
+import type { FileToUpload } from './droppedFiles.js'
 import { runUploadBatch } from './runUploadBatch.js'
 import { emitUploadChange, uploadBatches, uploadRefreshers } from './uploadStore.js'
 import type { UploadBatch, UploadJob } from './uploadTypes.js'
@@ -17,7 +18,7 @@ export async function runUploadsToCompletion(b: UploadBatch): Promise<void> {
   }
 }
 
-export function startUploads(slug: string, items: Array<{ file: File; path: string }>): void {
+export function startUploads(slug: string, items: FileToUpload[]): void {
   const jobs: UploadJob[] = items.filter(i => i.file.size > 0)
     .map(i => ({ path: i.path, size: i.file.size, sent: 0, state: 'wait' as const, file: i.file }))
   if (!jobs.length) return

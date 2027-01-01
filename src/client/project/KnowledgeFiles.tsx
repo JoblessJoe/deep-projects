@@ -5,6 +5,8 @@ import { postJson } from '../api/hostApi.js'
 import { formatBytes } from '../format/formatBytes.js'
 import type { ProjectDetail, Translate } from '../types.js'
 import { UploadPanel } from '../uploads/UploadPanel.js'
+import { collectDroppedFiles } from '../uploads/droppedFiles.js'
+import type { FileToUpload } from '../uploads/droppedFiles.js'
 import { startUploads } from '../uploads/uploadActions.js'
 import { uploadRefreshers, useUploads } from '../uploads/uploadStore.js'
 
@@ -13,7 +15,6 @@ export function KnowledgeFiles({
   t, detail, onChange,
 }: { t: Translate; detail: ProjectDetail; onChange: () => void }): ReactNode {
   const [dragOver, setDragOver] = useState(false)
-  type Item = { file: File; path: string }
   const batch = useUploads().find(x => x.slug === detail.slug)
   const busy = false // uploads run in the background store; picking more just joins the batch
   // the background uploader reloads this list whenever a file lands
@@ -21,36 +22,17 @@ export function KnowledgeFiles({
     uploadRefreshers.set(detail.slug, onChange)
     return () => { if (uploadRefreshers.get(detail.slug) === onChange) uploadRefreshers.delete(detail.slug) }
   }, [detail.slug, onChange])
-  const send = (items: Item[]): void => startUploads(detail.slug, items)
+  const send = (items: FileToUpload[]): void => startUploads(detail.slug, items)
 
   // picker: files, or a folder (webkitRelativePath keeps the folder structure)
   const upload = (files: FileList | null) =>
     send(Array.from(files ?? []).map(f => ({ file: f, path: (f as any).webkitRelativePath || f.name })))
 
-  // drop: walk dropped folders via the entries API
-  const walkEntry = async (entry: any, prefix: string, out: Item[]): Promise<void> => {
-    if (entry.isFile) {
-      const file: File = await new Promise((res, rej) => entry.file(res, rej))
-      out.push({ file, path: prefix + entry.name })
-    } else if (entry.isDirectory) {
-      const reader = entry.createReader()
-      for (;;) { // readEntries returns batches until empty
-        const batch: any[] = await new Promise((res, rej) => reader.readEntries(res, rej))
-        if (!batch.length) break
-        for (const c of batch) await walkEntry(c, prefix + entry.name + '/', out)
-      }
-    }
-  }
   const onDrop = async (e: DragEvent) => {
     e.preventDefault()
     setDragOver(false)
-    const dt = e.dataTransfer
-    if (!dt) return
-    const entries = Array.from(dt.items ?? []).map(i => (i as any).webkitGetAsEntry?.()).filter(Boolean)
-    const items: Item[] = []
-    if (entries.length) for (const en of entries) await walkEntry(en, '', items)
-    else for (const f of Array.from(dt.files)) items.push({ file: f, path: f.name })
-    void send(items)
+    if (!e.dataTransfer) return
+    void send(await collectDroppedFiles(e.dataTransfer))
   }
 
   const remove = async (name: string) => {
