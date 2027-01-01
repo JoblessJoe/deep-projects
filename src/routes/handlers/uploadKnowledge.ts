@@ -1,4 +1,4 @@
-import { knowledgeUpload } from '../../uploads.js'
+import { knowledgeUpload } from '../../uploads/index.js'
 import { rejectInvalidSlug } from '../requireValidSlug.js'
 
 /** POST /knowledge-upload — raw binary body (no multipart): the browser sends the File bytes

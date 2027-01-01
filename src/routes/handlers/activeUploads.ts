@@ -1,5 +1,5 @@
 import { json } from '../../http.js'
-import { activeParts, pruneParts } from '../../uploads.js'
+import { activeParts, pruneParts } from '../../uploads/index.js'
 
 /** GET /uploads — piece uploads that received data in the last 90 s (any tab), for the progress chip.
  *  Only uploads into this route's (per-user) root — the dock never shows another user's. */
