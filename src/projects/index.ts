@@ -10,12 +10,18 @@
 //   <root>/.projects.json  — cache: [{slug, name, description, starred, createdAt}]
 
 import {
-  mkdir, rm, realpath, readdir, readFile, writeFile as rawWriteFile, stat, lstat, cp, rename,
+  mkdir, rm, realpath, readdir, readFile, stat, lstat, cp, rename,
 } from 'node:fs/promises'
 import { join, basename, dirname } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { createHash } from 'node:crypto'
-import { checkQuota, checkFileSize, checkProjectCount, invalidateUsage, rootUsage, limits } from './quota.js'
+import { checkQuota, checkFileSize, checkProjectCount, invalidateUsage, rootUsage, limits } from '../quota.js'
+import { writeFileAtomically } from './atomicWrite.js'
+import { snapshotFile } from './fileHistory.js'
+import { isValidSlug, assertSlug, slugify } from './slug.js'
+import { withRootLock } from './rootLock.js'
+
+export { snapshotFile, isValidSlug, withRootLock }
+export { slugify } from './slug.js'
 
 export type ProjectRecord = {
   slug: string
@@ -44,52 +50,14 @@ export type ProjectDetail = ProjectRecord & {
   goal: string
 }
 
-/** Atomic write: a crash mid-write leaves the old file, never a truncated one. */
-async function writeFile(path: string, data: string): Promise<void> {
-  const tmp = `${path}.${process.pid}.tmp`
-  await rawWriteFile(tmp, data)
-  await rename(tmp, path)
-}
-
 /** Max size of AGENTS.md written via route or tool (it loads into every chat). Existing larger files still load. */
 export const INSTRUCTIONS_MAX = 32 * 1024
 export const instructionsTooLarge = (): string =>
   `instructions too large (max ${INSTRUCTIONS_MAX / 1024} KB): move bulk text into knowledge/ files`
 
-const HISTORY_DIR = '.history'
-const HISTORY_KEEP = 10
-
-/** Copy <project>/<name> to <project>/.history/<name>.<timestamp> (newest 10 kept) before an overwrite.
- *  Call inside withRootLock. No-op when the file does not exist yet. */
-export async function snapshotFile(root: string, slug: string, name: string): Promise<void> {
-  assertSlug(slug)
-  const src = join(root, slug, name)
-  try { await stat(src) } catch { return }
-  const dir = join(root, slug, HISTORY_DIR)
-  await mkdir(dir, { recursive: true })
-  const base = `${name}.${new Date().toISOString().replace(/[:.]/g, '-')}`
-  let dest = join(dir, base)
-  for (let i = 1; await stat(dest).then(() => true, () => false); i++) dest = join(dir, `${base}-${i}`) // same-ms overwrite
-  await cp(src, dest)
-  const old = (await readdir(dir)).filter(f => f.startsWith(name + '.')).sort()
-  for (const f of old.slice(0, Math.max(0, old.length - HISTORY_KEEP))) await rm(join(dir, f), { force: true })
-}
-
 const STATE_NAME = '.projects.json'
 const AGENTS_NAME = 'AGENTS.md'
 const KNOWLEDGE_DIR = 'knowledge'
-
-/** A slug is one path segment: alphanumerics, dashes, underscores, 1-60 chars.
- *  Every exported function that joins a slug into a filesystem path validates
- *  it first: the agent tools take slugs from model output, so a malformed
- *  slug (e.g. "../../etc") must never reach join()/rm()/writeFile(). */
-const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/
-export function isValidSlug(slug: unknown): slug is string {
-  return typeof slug === 'string' && SLUG_RE.test(slug)
-}
-function assertSlug(slug: string): void {
-  if (!isValidSlug(slug)) throw new Error('invalid slug: ' + JSON.stringify(String(slug).slice(0, 80)))
-}
 
 const DEFAULT_AGENTS = `# Project instructions
 
@@ -132,7 +100,7 @@ async function memoryFile(root: string, slug: string): Promise<string> {
     let legacy = ''
     try { legacy = await readFile(join(dir, LEGACY_NOTES), 'utf8') } catch { /* nothing to migrate */ }
     if (legacy.trim()) {
-      await writeFile(path, MEMORY_HEADER + '\n' + legacy.trimEnd() + '\n')
+      await writeFileAtomically(path, MEMORY_HEADER + '\n' + legacy.trimEnd() + '\n')
       await rm(join(dir, LEGACY_NOTES), { force: true })
     }
   }
@@ -170,7 +138,7 @@ async function writeMemory(path: string, goal: string, body: string, snap?: { ro
     if (await readFile(path, 'utf8').catch(() => null) === next) return
     await snapshotFile(snap.root, snap.slug, MEMORY_NAME)
   }
-  await writeFile(path, next)
+  await writeFileAtomically(path, next)
 }
 
 /** Read the project memory (header and goal stripped; '' when absent). */
@@ -222,33 +190,7 @@ export async function appendNote(root: string, slug: string, text: string, sourc
   })
 }
 
-/** URL-safe slug: accents folded (Café -> Cafe), everything else non-alphanumeric becomes '-'.
- *  A name with nothing left (CJK-only, punctuation-only) gets a stable `p-<8 hex of sha1(name)>`. */
-export function slugify(name: string): string {
-  if (!name.trim()) throw new Error('invalid name')
-  const s = name
-    .trim()
-    .normalize('NFD').replace(/\p{M}/gu, '')
-    .replace(/[^A-Za-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-  return s || 'p-' + createHash('sha1').update(name.trim()).digest('hex').slice(0, 8)
-}
-
 function statePath(root: string) { return join(root, STATE_NAME) }
-
-/** Serializes every mutating core operation on one root, so concurrent
- *  agent/tool calls can't lose writes or race slug choice (read-modify-write
- *  on .projects.json and AGENTS.local.md is otherwise unprotected). */
-const rootLocks = new Map<string, Promise<unknown>>()
-export async function withRootLock<T>(root: string, action: () => Promise<T>): Promise<T> {
-  const prev = rootLocks.get(root) ?? Promise.resolve()
-  const run = prev.then(action, action)
-  const tail = run.then(() => undefined, () => undefined)
-  rootLocks.set(root, tail)
-  void tail.then(() => { if (rootLocks.get(root) === tail) rootLocks.delete(root) })
-  return run
-}
 
 export async function loadState(root: string): Promise<ProjectsState> {
   try {
@@ -268,7 +210,7 @@ export async function loadState(root: string): Promise<ProjectsState> {
 
 async function saveState(root: string, state: ProjectsState): Promise<void> {
   await mkdir(root, { recursive: true })
-  await writeFile(statePath(root), JSON.stringify({ version: 1, ...state }, null, 2))
+  await writeFileAtomically(statePath(root), JSON.stringify({ version: 1, ...state }, null, 2))
 }
 
 /** Disk is truth: rebuild the cache from directories that look like projects. */
@@ -413,10 +355,10 @@ export async function createProject(
     }
     const dir = join(root, slug)
     await mkdir(join(dir, KNOWLEDGE_DIR), { recursive: true })
-    await writeFile(join(dir, AGENTS_NAME), DEFAULT_AGENTS)
+    await writeFileAtomically(join(dir, AGENTS_NAME), DEFAULT_AGENTS)
     const createdAt = new Date().toISOString()
     if (description.trim()) {
-      await writeFile(join(dir, 'README.md'), description.trim() + '\n')
+      await writeFileAtomically(join(dir, 'README.md'), description.trim() + '\n')
     }
     state.records.push({ slug, name: name.trim(), description: description.trim() || undefined, createdAt })
     await saveState(root, state)
@@ -469,7 +411,7 @@ export async function setInstructions(root: string, slug: string, text: string):
   if (text.length > INSTRUCTIONS_MAX) throw new Error(instructionsTooLarge())
   await withRootLock(root, async () => {
     await snapshotFile(root, slug, AGENTS_NAME)
-    await writeFile(join(root, slug, AGENTS_NAME), text)
+    await writeFileAtomically(join(root, slug, AGENTS_NAME), text)
   })
 }
 
@@ -491,7 +433,7 @@ export async function renameProject(
     if (patch.description !== undefined) {
       const d = patch.description.trim()
       rec.description = d || undefined
-      if (d) await writeFile(join(root, slug, 'README.md'), d + '\n')
+      if (d) await writeFileAtomically(join(root, slug, 'README.md'), d + '\n')
       else await rm(join(root, slug, 'README.md'), { force: true })
     }
     await saveState(root, state)

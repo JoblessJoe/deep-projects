@@ -5,7 +5,7 @@ import {
   searchKnowledge, listProjects, getProject, createProject, deleteProject,
   setStarred, setArchived, setInstructions, renameProject, importKnowledge,
   appendNote, readNotes, setNotes, setGoal, INSTRUCTIONS_MAX, instructionsTooLarge, GOAL_MAX, NAME_MAX, DESCRIPTION_MAX,
-} from './core.js'
+} from './projects/index.js'
 import { userRoot, chatsInProject } from './scope.js'
 import { auditTool } from './audit.js'
 import { sharingOn, userOfRoot, resolveShared, sharedWithMe, ReadOnlyError } from './share.js'

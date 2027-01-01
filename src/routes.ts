@@ -6,7 +6,7 @@ import {
   setStarred, setArchived, setInstructions, renameProject, deleteKnowledge,
   appendNote, readNotes, setNotes, setGoal, isValidSlug,
   setChatProject, listChatProjects, pruneChatProjects, gcRootLazy, INSTRUCTIONS_MAX, instructionsTooLarge, validKnowledgeName,
-} from './core.js'
+} from './projects/index.js'
 import { json, fail, parse, readJson, BodyTooLargeError } from './http.js'
 import { activeParts, knowledgeUpload, pruneParts } from './uploads.js'
 import { auditRoute, peekBody } from './audit.js'
